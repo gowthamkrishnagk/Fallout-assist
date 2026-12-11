@@ -339,7 +339,7 @@ def _mismatch_reason(step: str, error: str, source: dict, context: dict) -> str:
 
 
 def verified_workarounds(query_text: str, client: "SynaptClient | None" = None,
-                         top_k: int = 8) -> dict:
+                         top_k: int = 8, context: dict | None = None) -> dict:
     """Synapt candidates for a failure, kept only when they are the SAME failure.
 
     status: "match"              at least one source passed same_failure
@@ -351,8 +351,11 @@ def verified_workarounds(query_text: str, client: "SynaptClient | None" = None,
     from .quality import same_failure
 
     step, error = parse_failure(query_text)
-    context = {"order_type": field(query_text, "Order Type"),
-               "order_reason": field(query_text, "Order Reason")}
+    # The workflow passes its own _query_context (it knows more label spellings);
+    # standalone callers get the plain labels.
+    context = context if context is not None else {
+        "order_type": field(query_text, "Order Type"),
+        "order_reason": field(query_text, "Order Reason")}
     c = client or globals()["client"]()
     probe = f"Failed Step: {step}\nError: {error}" if step and error else query_text
     hits = c.chunks(probe, top_k=top_k) or []
