@@ -26,6 +26,8 @@ def _schemas():
         "rerank_pool_k": "Bounded deduplicated comparison pool; must not exceed retrieval_top_k.",
         "jira_review_top_k": "Final drafting sources; must not exceed rerank_pool_k.",
         "rovo_mcp_always_search": "Default true: local top K plus MCP top K, then one combined rerank. False restores local-first MCP fallback.",
+        "synapt_enabled": "Default false. When true and SYNAPT_* credentials are set, Synapt Context Substrate is searched alongside Rovo MCP. Only tickets that pass the same-failure check are kept, and each is re-read from live Jira before reranking.",
+        "synapt_retrieval_budget_seconds": "Maximum wait for Synapt search plus Jira evidence fetch (1-60 seconds). A timeout keeps the other sources' evidence.",
         "routing_min_sources": "Applicable, actionable, traceable sources needed to stop investigation fallback.",
         "routing_min_llm_relevance": "Real AI relevance threshold used with applicability and evidence checks, not a success probability.",
         "ingest_interval_minutes": "History refresh interval in minutes. Zero disables automatic ingestion.",
