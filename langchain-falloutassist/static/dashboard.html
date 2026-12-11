@@ -262,6 +262,8 @@ function renderSettings(){const publishing=Boolean(settings.publish_enabled&&!se
 ['rerank_pool_k','Past tickets to compare','number','The assistant compares this many possible matches more closely.'],
 ['jira_review_top_k','Best tickets used for a suggestion','number','The strongest matches the assistant uses when drafting its recommendation.'],
 ['rovo_mcp_always_search','Always search local + Rovo MCP','checkbox','On by default: retrieve top K from both sources, combine, then rerank once. Turn off to call MCP only when local evidence is insufficient. Local-only mode still skips Rovo.'],
+['synapt_enabled','Also search Synapt','checkbox','Off by default. When on (and Synapt credentials are configured), Synapt Context Substrate is searched alongside Rovo. Only tickets with the same failed step, error code and error are kept, and each is re-read from Jira before ranking. Local-only mode skips Synapt.'],
+['synapt_retrieval_budget_seconds','Synapt search time budget (seconds)','number','Maximum wait for Synapt search and ticket evidence (1–60 seconds). Evidence from the other sources is kept if Synapt is slow or unavailable.'],
 ['rovo_retrieval_budget_seconds','Rovo search time budget (seconds)','number','Maximum wait for MCP search and ticket evidence (1–60 seconds). Useful local evidence is retained; insufficient combined evidence can escalate to the Rovo agent.'],
 ['routing_min_sources','Sources needed to skip a fallback','number','Distinct applicable sources required after AI relevance, source quality and conflict checks (1–5).'],
 ['routing_min_llm_relevance','Minimum AI relevance for routing','number','Relevance threshold combined with failure context and evidence checks. This is not a probability that a fix will work (0–1).'],
