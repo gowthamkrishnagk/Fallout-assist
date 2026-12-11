@@ -32,6 +32,8 @@ DEFAULTS = {
     "routing_min_sources": 1,
     "routing_min_llm_relevance": 0.75,
     "rovo_mcp_always_search": True,
+    "synapt_enabled": False,
+    "synapt_retrieval_budget_seconds": 15,
     "temperature": 0.1,
     "rerank_temperature": 0.0,
     "llm_rerank_enabled": True,
@@ -111,6 +113,7 @@ def validated_settings(raw: dict) -> dict:
         ("retrieval_top_k", 1, 100), ("rerank_pool_k", 1, 50),
         ("jira_review_top_k", 1, 20),
         ("rovo_retrieval_budget_seconds", 1, 60),
+        ("synapt_retrieval_budget_seconds", 1, 60),
         ("local_retrieval_timeout_seconds", 1, 60),
         ("routing_rerank_timeout_seconds", 1, 60),
         ("rovo_agent_budget_seconds", 10, 120),
@@ -140,7 +143,7 @@ def validated_settings(raw: dict) -> dict:
     threshold = result["semantic_cache_threshold"]
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0.90 <= threshold <= 1:
         raise ValueError("semantic_cache_threshold must be between 0.90 and 1")
-    for key in ("publish_enabled", "dry_run", "langfuse_enabled", "llm_rerank_enabled", "allow_mass_prune", "semantic_cache_enabled", "rovo_mcp_always_search"):
+    for key in ("publish_enabled", "dry_run", "langfuse_enabled", "llm_rerank_enabled", "allow_mass_prune", "semantic_cache_enabled", "rovo_mcp_always_search", "synapt_enabled"):
         if not isinstance(result[key], bool):
             raise ValueError(f"{key} must be true or false")
     url = result["public_base_url"]

@@ -72,6 +72,8 @@ class InvestigationState(TypedDict, total=False):
     review_required: bool
     issue_load_status: str
     allow_rovo: bool
+    allow_synapt: bool
+    synapt_history: dict
     agent_deadline: float
     agent_proposal: dict
     agent_draft: dict
@@ -99,7 +101,14 @@ def _route(state: InvestigationState) -> dict:
     return {"selected_systems": systems, "routing_applied": True,
             "deadline": state.get("deadline", monotonic() + state["settings"]["investigation_timeout_seconds"]),
             "retrieval_route": [], "review_required": False,
-            "allow_rovo": not state.get("local_only", False) and config_value("JIRA_HISTORY_BACKEND") == "rovo"}
+            "allow_rovo": not state.get("local_only", False) and config_value("JIRA_HISTORY_BACKEND") == "rovo",
+            "allow_synapt": (not state.get("local_only", False)
+                             and bool(state["settings"].get("synapt_enabled")) and _synapt_configured())}
+
+
+def _synapt_configured() -> bool:
+    from . import synapt
+    return synapt.configured()
 
 
 def _load(state: InvestigationState) -> dict:
@@ -185,10 +194,15 @@ def _routing_policy(state: InvestigationState) -> dict | None:
 def _after_local_search(state: InvestigationState) -> str:
     # Default: retrieve top K from both sources, then pay for one combined
     # relevance assessment. Local-first remains an explicit configurable mode.
-    if (state["allow_rovo"] and state["issue_load_status"] == "success"
+    if (_external_search(state) and state["issue_load_status"] == "success"
             and state["settings"].get("rovo_mcp_always_search", True) and not state.get("rule")):
         return "mcp"
     return "rerank"
+
+
+def _external_search(state: InvestigationState) -> bool:
+    """Rovo MCP and Synapt are the external history sources; either opens that path."""
+    return bool(state["allow_rovo"] or state.get("allow_synapt"))
 
 
 def _assess(state: InvestigationState) -> dict:
@@ -207,7 +221,7 @@ def _assess(state: InvestigationState) -> dict:
 
 
 def _after_local(state: InvestigationState) -> str:
-    if (state["routing_assessment"]["sufficient"] or not state["allow_rovo"]
+    if (state["routing_assessment"]["sufficient"] or not _external_search(state)
             or state["issue_load_status"] != "success"):
         return "ready"
     return "mcp"
@@ -215,6 +229,9 @@ def _after_local(state: InvestigationState) -> str:
 
 def _mcp_retrieve(state: InvestigationState) -> dict:
     started = monotonic()
+    if not state["allow_rovo"]:      # reached only because Synapt opened the external path
+        return {"remote_history": {"candidates": [], "status": "skipped"},
+                "search_status": {**state["search_status"], "mcp": "skipped"}}
     try:
         remote = routing.stage(state, state["settings"]["rovo_retrieval_budget_seconds"],
             _jira().search_rovo_candidates, state["issue"]["query_text"],
@@ -229,16 +246,87 @@ def _mcp_retrieve(state: InvestigationState) -> dict:
                 candidate_count=len(remote.get("candidates", [])), requested_top_k=state["settings"]["retrieval_top_k"])}
 
 
+# Synapt is a finder, never a source of truth: it proposes ticket keys that already
+# passed quality.same_failure against their exported failure signature, and each key
+# is then re-read from live Jira through the same fetch_resolution_candidate the Rovo
+# path uses. The resolution text, source tier, feedback and workaround version all come
+# from Jira; the combined reranker and evidence gate then treat it like any candidate.
+SYNAPT_MAX_KEYS = 5
+
+
+def _synapt_candidates(state: InvestigationState) -> dict:
+    from . import synapt
+    found = synapt.verified_workarounds(state["issue"]["query_text"],
+                                        top_k=state["settings"]["retrieval_top_k"],
+                                        context=_query_context(state))
+    excluded = set(state.get("excluded_sources", []))
+    keys = list(dict.fromkeys(m["key"] for m in found["matches"]
+                              if m.get("key") and m["key"] not in excluded))[:SYNAPT_MAX_KEYS]
+    candidates = []
+    for rank, key in enumerate(keys, 1):
+        candidate = _jira().fetch_resolution_candidate(key)
+        if candidate:
+            candidate["retrieval_origins"] = ["synapt"]
+            candidate["synapt_rank"] = rank
+            candidates.append(candidate)
+    status = "no_signature" if found["status"] == "unstructured_query" else "success"
+    return {"candidates": candidates, "status": status, "verified_keys": keys,
+            "rejected": len(found["rejected"])}
+
+
+def _synapt_retrieve(state: InvestigationState) -> dict:
+    if not state.get("allow_synapt"):
+        return {"synapt_history": {"candidates": [], "status": "skipped"}}
+    started = monotonic()
+    try:
+        found = routing.stage(state, state["settings"]["synapt_retrieval_budget_seconds"],
+                              _synapt_candidates, state, reserve=2)
+    except Exception as exc:
+        found = {"candidates": [], "status": routing.failure_status(exc)}
+    reason = {"success": f"Synapt search completed; {len(found['candidates'])} same-failure "
+                         f"ticket(s) confirmed from Jira, {found.get('rejected', 0)} rejected",
+              "no_signature": "Ticket has no failed step and error to verify Synapt results against",
+              }.get(found["status"], "Synapt search was unavailable; other evidence retained")
+    return {"synapt_history": found,
+            "search_status": {**state["search_status"], "synapt": found["status"]},
+            "retrieval_route": routing.event(state, "synapt", found["status"], reason, started,
+                candidate_count=len(found["candidates"]),
+                requested_top_k=state["settings"]["retrieval_top_k"])}
+
+
+def _external_history(state: InvestigationState) -> dict:
+    """Rovo's result with Synapt's confirmed tickets appended (deduplicated by key).
+    Rovo's rejected keys still apply; Synapt rejections are not Jira rejections."""
+    rovo = state.get("remote_history") or {"candidates": [], "status": "skipped"}
+    synapt = state.get("synapt_history") or {"candidates": []}
+    by_key = {c["key"]: deepcopy(c) for c in rovo.get("candidates") or []}
+    combined = [*by_key.values()]
+    for candidate in synapt.get("candidates") or []:
+        existing = by_key.get(candidate["key"])
+        if existing:
+            existing["retrieval_origins"] = list(dict.fromkeys(
+                [*(existing.get("retrieval_origins") or ["rovo"]), "synapt"]))
+        else:
+            combined.append(candidate)
+    return {**rovo, "candidates": combined}
+
+
 def _merge_history(state: InvestigationState) -> dict:
-    candidates = routing.merge(state.get("pool_candidates", []), state["remote_history"],
+    external = _external_history(state)
+    candidates = routing.merge(state.get("pool_candidates", []), external,
                                 state["settings"]["rerank_pool_k"])
+    synapt_status = (state.get("synapt_history") or {}).get("status", "skipped")
     history = {**state["history"], "backend": "local_then_rovo",
-               "rovo_available": state["remote_history"]["status"] in {"success", "partial"}}
+               "rovo_available": state["remote_history"]["status"] in {"success", "partial"},
+               "synapt_available": synapt_status == "success"}
     return {**_candidate_update(candidates), "history": history, "retrieval_phase": "combined"}
 
 
 def _after_combined(state: InvestigationState) -> str:
-    return "ready" if state["routing_assessment"]["sufficient"] else "agent"
+    # The agent escalation is Rovo's; with Rovo off, insufficient evidence goes to review.
+    if state["routing_assessment"]["sufficient"] or not state["allow_rovo"]:
+        return "ready"
+    return "agent"
 
 
 def _agent_investigate(state: InvestigationState) -> dict:
@@ -943,6 +1031,7 @@ def _graph():
     builder.add_node("local_reranker", _bounded_rerank)
     builder.add_node("assess_local", _assess)
     builder.add_node("rovo_mcp", _mcp_retrieve)
+    builder.add_node("synapt_retrieval", _synapt_retrieve)
     builder.add_node("merge_history", _merge_history)
     builder.add_node("combined_reranker", _bounded_rerank)
     builder.add_node("assess_combined", _assess)
@@ -968,7 +1057,8 @@ def _graph():
     builder.add_edge("local_reranker", "assess_local")
     builder.add_conditional_edges("assess_local", _after_local,
                                   {"ready": "retrieval_ready", "mcp": "rovo_mcp"})
-    builder.add_edge("rovo_mcp", "merge_history")
+    builder.add_edge("rovo_mcp", "synapt_retrieval")
+    builder.add_edge("synapt_retrieval", "merge_history")
     builder.add_edge("merge_history", "combined_reranker")
     builder.add_edge("combined_reranker", "assess_combined")
     builder.add_conditional_edges("assess_combined", _after_combined,
