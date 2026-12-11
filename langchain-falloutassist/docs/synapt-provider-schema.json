@@ -1,0 +1,26 @@
+{
+  "entity_types": {
+    "FailureSignature": "One order-fallout failure: a failed Salesforce orchestration step together with the error it raised. One per document.",
+    "FailedStep": "Name of the orchestration step that failed, e.g. 'Create Subscription (Matrixx) Prepaid'.",
+    "Error": "The error message the failed step raised, without its numeric code.",
+    "ErrorCode": "Numeric error code that precedes the error message, e.g. 14047.",
+    "OrderType": "Salesforce order type, e.g. Change, Disconnect, New.",
+    "OrderReason": "Salesforce order reason, e.g. Change Plan, Replace Active SIM.",
+    "RootCause": "Why the failure happened, as stated in the Cause section.",
+    "WorkaroundStep": "One numbered action from the Workaround steps section, kept in order.",
+    "System": "Platform involved or modified by the fix: Salesforce, Aria, Matrixx, Nokia, MDM.",
+    "JiraTicket": "Source Jira ticket key, e.g. SAC-234948."
+  },
+  "relationship_types": {
+    "FAILED_AT": "FailureSignature -> FailedStep",
+    "RAISED_ERROR": "FailureSignature -> Error",
+    "HAS_CODE": "Error -> ErrorCode",
+    "FOR_ORDER_TYPE": "FailureSignature -> OrderType",
+    "FOR_ORDER_REASON": "FailureSignature -> OrderReason",
+    "CAUSED_BY": "FailureSignature -> RootCause",
+    "RESOLVED_BY": "FailureSignature -> WorkaroundStep (each step of its workaround)",
+    "NEXT_STEP": "WorkaroundStep -> the WorkaroundStep that follows it",
+    "MODIFIES": "WorkaroundStep -> System it changes",
+    "DOCUMENTED_IN": "FailureSignature -> JiraTicket it was resolved in"
+  }
+}
