@@ -45,19 +45,22 @@ class RoutingTests(unittest.TestCase):
         self.jira.search_local_history.return_value = {"candidates": [source()], "query_step": STEP,
                                                         "query_error": ERROR, "backend": "local"}
         self.jira.search_rovo_candidates.return_value = {"candidates": [], "status": "success"}
+        self.jira.search_local_keyword_history.return_value = {"candidates": [], "query_step": STEP,
+                                                              "query_error": ERROR, "backend": "local_keyword"}
         self.jira.existing_comment.return_value = None
         self.jira.publish_comment.return_value = "comment-1"
         self.jira._search.return_value = [{"key": "SAC-200"}]
-        self.jira.fetch_resolution_candidate.side_effect = lambda key: source(key, score=0, retrieval_origins=["rovo_agent"])
+        self.jira.fetch_resolution_candidate.side_effect = lambda key: source(key, score=0, retrieval_origins=["rovo"])
         self.rerank = Mock(side_effect=lambda query, candidates, *args: (
             {c["key"]: {"llm_score": c.get("test_relevance", .95), "llm_reason": "Relevant resolution"}
              for c in candidates}, None))
-        self.agent = Mock(return_value={"draft": {"decline": True, "reason": "Insufficient evidence", "steps": []}})
         def draft(state):
             if state.get("rule"):
                 key, text = "RULE:" + state["rule"]["id"], state["rule"]["workaround_text"]
             else:
-                key, text = state["candidates"][0]["key"], ACTION
+                # A faithful writer drafts from the cited source's own recorded action.
+                first = state["candidates"][0]
+                key, text = first["key"], ACTION if ACTION in first.get("comment", "") else first.get("comment", ACTION)
             return {"draft": proposal(key, text=text, quote=text)}
         self.draft = Mock(side_effect=draft)
         self.supervisor = Mock(side_effect=lambda state: {"draft": state["draft"], "supervisor_summary": "Reviewed"})
@@ -67,7 +70,6 @@ class RoutingTests(unittest.TestCase):
                        patch.object(workflow, "rerank_candidates", self.rerank),
                        patch.object(workflow, "_draft_impl", self.draft),
                        patch.object(workflow, "_supervisor_impl", self.supervisor),
-                       patch("falloutassist_next.rovo_a2a.investigate_evidence", self.agent),
                        patch.object(workflow, "feedback_secret", return_value="isolated-test-key")):
             target.start()
             self.addCleanup(target.stop)
@@ -97,7 +99,6 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.jira.search_local_history.call_args.args[1], DEFAULTS["retrieval_top_k"])
         self.assertEqual(self.jira.search_rovo_candidates.call_args.args[1], DEFAULTS["retrieval_top_k"])
         self.rerank.assert_called_once()
-        self.agent.assert_not_called()
         self.assertEqual({c["key"] for c in result["pool_candidates"]}, {"SAC-100", "SAC-200"})
         events = {row["stage"]: row for row in result["retrieval_route"]}
         for stage in ("local_search", "rovo_mcp"):
@@ -111,7 +112,6 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(len(result["pool_candidates"]), 1)
         self.assertEqual(result["pool_candidates"][0]["retrieval_origins"], ["local", "rovo"])
         self.rerank.assert_called_once()
-        self.agent.assert_not_called()
 
     def test_default_mcp_timeout_does_not_lower_strong_local_evidence(self):
         self.jira.search_rovo_candidates.side_effect = TimeoutError()
@@ -119,13 +119,15 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["tier"], "high")
         self.assertFalse(result["review_required"])
         self.assertEqual(result["search_status"]["mcp"], "timeout")
-        self.agent.assert_not_called()
 
-    def test_default_local_only_still_skips_mcp_and_agent(self):
+    def test_default_local_only_still_skips_mcp(self):
         result = self.run_case(always_mcp=True, local_only=True)
         self.assertEqual(result["tier"], "high")
         self.jira.search_rovo_candidates.assert_not_called()
-        self.agent.assert_not_called()
+
+
+
+
 
     def test_mcp_adapter_returns_at_most_top_k_usable_tickets(self):
         from falloutassist_next.plugins import JiraPlugin
@@ -136,40 +138,23 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual([c["key"] for c in result["candidates"]], ["SAC-100"])
         self.assertEqual(result["status"], "success")
 
-    def test_medium_evidence_survives_agent_failures_and_stays_review_only(self):
-        action = "Verify the account is active"
-        self.jira.search_local_history.return_value["candidates"] = [source(comment=action)]
-        for error, status in ((TimeoutError(), "timeout"), (RuntimeError("private-detail"), "error"),
-                              (execution.StageUnavailable(), "unavailable")):
-            with self.subTest(status=status):
-                self.agent.side_effect = error
-                result = self.run_case(publish=True, always_mcp=True)
-                self.assertEqual(result["agent_status"], status)
-                self.assertEqual(result["tier"], "medium")
-                self.assertTrue(result["review_required"])
-                self.assertIn(action, result["comment_body"])
-                self.assertIn("Overall confidence: Medium", result["comment_body"])
-                self.assertIn("Manual review required", result["comment_body"])
-                self.assertNotIn("private-detail", str(result))
-                self.jira.publish_comment.assert_not_called()
-                from falloutassist_next.web import investigation
-                saved = investigation(self.last_id, {"email": "tester"})
-                self.assertEqual(saved["tier"], "medium")
-                self.assertTrue(saved["review_required"])
 
-    def test_medium_evidence_survives_mcp_and_agent_timeouts(self):
+    def test_medium_evidence_survives_mcp_timeout(self):
         self.jira.search_local_history.return_value["candidates"] = [source(comment="Verify the account is active")]
         self.jira.search_rovo_candidates.side_effect = TimeoutError()
-        self.agent.side_effect = TimeoutError()
         result = self.run_case(publish=True, always_mcp=True)
         self.assertEqual(result["tier"], "medium")
         self.assertTrue(result["review_required"])
         self.assertEqual(result["search_status"]["mcp"], "timeout")
-        self.jira.publish_comment.assert_not_called()
+        self.assertEqual(result["status"], "published")
+        self.assertIn("Human review required", result["comment_body"])
+
+
+
 
     def test_medium_without_a_short_faithful_draft_keeps_its_evidence_rating(self):
         self.jira.search_local_history.return_value["candidates"] = [source(comment="Verify the account is active. " * 25)]
-        self.agent.side_effect = TimeoutError()
+        self.draft.side_effect = lambda state: {"draft": {"decline": True, "reason": "No concise supported action", "steps": []}}
         result = self.run_case(always_mcp=True)
         self.assertEqual(result["tier"], "medium")
         self.assertTrue(result["review_required"])
@@ -178,14 +163,11 @@ class RoutingTests(unittest.TestCase):
 
     def test_medium_can_improve_to_high_with_better_supported_evidence(self):
         self.jira.search_local_history.return_value["candidates"] = [source(comment="Verify the account is active")]
-        self.agent.side_effect = TimeoutError()
         self.assertEqual(self.run_case(always_mcp=True)["tier"], "medium")
         self.jira.search_local_history.return_value["candidates"] = [source()]
-        self.agent.reset_mock()
         result = self.run_case(always_mcp=True)
         self.assertEqual(result["tier"], "high")
         self.assertFalse(result["review_required"])
-        self.agent.assert_not_called()
 
     def test_medium_sources_do_not_allow_unsupported_supervisor_actions(self):
         self.jira.search_local_history.return_value["candidates"] = [source(comment="Verify the account is active")]
@@ -195,14 +177,14 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(result["review_required"])
         self.assertEqual(result["draft"]["steps"], [])
         self.assertNotIn("Delete the customer account", result["comment_body"])
-        self.jira.publish_comment.assert_not_called()
+        self.assertEqual(result["status"], "published")
+        self.assertIn("Human review required", result["comment_body"])
 
-    def test_strong_local_skips_both_rovo_paths_and_publishes_only_after_gate(self):
+    def test_strong_local_skips_mcp_in_fallback_mode_and_publishes_only_after_gate(self):
         result = self.run_case(publish=True)
         self.assertEqual(result["tier"], "high")
         self.assertEqual(result["status"], "published")
         self.jira.search_rovo_candidates.assert_not_called()
-        self.agent.assert_not_called()
         self.assertEqual(self.supervisor.call_count, 1)
         self.assertEqual(self.jira.publish_comment.call_count, 1)
 
@@ -220,71 +202,36 @@ class RoutingTests(unittest.TestCase):
                 result = self.run_case()
                 self.jira.search_rovo_candidates.assert_called_once()
                 self.assertEqual(result["tier"], "high")
-                self.agent.assert_not_called()
                 expected = outcome if outcome in {"error", "timeout", "unavailable"} else "success"
                 self.assertEqual(result["search_status"]["local"], expected)
                 self.assertNotIn("DO_NOT_EXPOSE", str(result))
 
-    def test_combined_evidence_deduplicates_source_and_skips_agent(self):
+    def test_combined_evidence_deduplicates_source(self):
         self.jira.search_local_history.return_value["candidates"] = [source(test_relevance=.1)]
         self.remote([source(test_relevance=.95, retrieval_origins=["rovo"])])
         result = self.run_case()
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["candidates"][0]["retrieval_origins"], ["local", "rovo"])
         self.assertEqual(result["tier"], "high")
-        self.agent.assert_not_called()
 
-    def test_weak_combined_evidence_invokes_agent_and_verifies_new_source(self):
+    def test_weak_combined_evidence_goes_to_manual_review(self):
         self.empty_local()
-        self.agent.return_value = {"draft": proposal("SAC-200")}
         result = self.run_case(publish=True)
-        self.agent.assert_called_once()
-        self.jira.fetch_resolution_candidate.assert_called_once_with("SAC-200")
-        self.assertEqual(result["tier"], "high")
-        self.assertEqual(result["status"], "published")
-        self.draft.assert_not_called()
-        self.assertEqual(result["candidates"][0]["url"], "https://jira.example/browse/SAC-200")
-
-    def test_agent_error_timeout_and_unavailable_end_in_review(self):
-        self.empty_local()
-        for error, expected in ((TimeoutError(), "timeout"), (RuntimeError("secret"), "error"),
-                                (execution.StageUnavailable(), "unavailable")):
-            with self.subTest(expected=expected):
-                self.agent.side_effect = error
-                result = self.run_case(publish=True)
-                self.assertEqual(result["agent_status"], expected)
-                self.assertTrue(result["review_required"])
-                self.assertEqual(result["tier"], "low")
-                self.jira.publish_comment.assert_not_called()
-
-    def test_conflicting_procedures_still_require_review_after_agent(self):
-        self.jira.search_local_history.return_value["candidates"] = [source(), source("SAC-101", comment="Reset the insurance account status in Salesforce")]
-        self.agent.return_value = {"draft": proposal()}
-        result = self.run_case(publish=True)
-        self.agent.assert_called_once()
-        self.assertTrue(result["routing_assessment"]["conflicting"])
-        self.assertEqual(result["tier"], "low")
-        self.jira.publish_comment.assert_not_called()
-
-    def test_agent_cannot_invent_a_quote_or_change_source_conditions(self):
-        self.empty_local()
-        self.agent.return_value = {"draft": proposal("SAC-200", text="Delete the customer account", quote="Delete the customer account")}
-        result = self.run_case(publish=True)
-        self.assertEqual(result["tier"], "low")
         self.assertTrue(result["review_required"])
-        self.assertTrue(result["supervisor_result"]["draft"]["decline"])
-        self.assertEqual(result["supervisor_result"]["draft"]["steps"], [])
-        self.jira.publish_comment.assert_not_called()
+        self.assertEqual(result["tier"], "low")
+        self.assertNotIn("rovo_agent", {row["stage"] for row in result["retrieval_route"]})
+        # A low-confidence run may post only the "no reliable workaround" notice, never a fix.
+        body = self.jira.publish_comment.call_args.args[1]
+        self.assertIn("No fix is suggested", body)
+        self.assertNotIn("Suggested fix", body)
 
-    def test_agent_unknown_project_or_current_ticket_cannot_be_a_source(self):
-        self.empty_local()
-        for key in ("OTHER-123", "SAC-999"):
-            with self.subTest(key=key):
-                self.agent.return_value = {"draft": proposal(key)}
-                result = self.run_case(publish=True)
-                self.assertTrue(result["review_required"])
-                self.jira.fetch_resolution_candidate.assert_not_called()
-                self.jira.publish_comment.assert_not_called()
+    def test_conflicting_procedures_require_review(self):
+        self.jira.search_local_history.return_value["candidates"] = [source(), source("SAC-101", comment="Reset the insurance account status in Salesforce")]
+        result = self.run_case(publish=True)
+        self.assertEqual(result["routing_assessment"]["status"], "ambiguous")
+        self.assertTrue(result["review_required"])
+        self.assertNotEqual(result["tier"], "high")
+        self.assertIn("Manual review required", self.jira.publish_comment.call_args.args[1])
 
     def test_mcp_timeout_keeps_useful_local_candidates(self):
         self.jira.search_local_history.return_value["candidates"] = [source(test_relevance=.3)]
@@ -292,22 +239,20 @@ class RoutingTests(unittest.TestCase):
         result = self.run_case()
         self.assertEqual(result["pool_candidates"][0]["key"], "SAC-100")
         self.assertEqual(result["search_status"]["mcp"], "timeout")
-        self.agent.assert_called_once()
 
     def test_failed_reranker_defaults_do_not_authorize_a_route(self):
         self.rerank.side_effect = TimeoutError()
         result = self.run_case(publish=True)
         self.jira.search_rovo_candidates.assert_called_once()
-        self.agent.assert_called_once()
         self.assertEqual(result["tier"], "low")
-        self.jira.publish_comment.assert_not_called()
+        self.assertEqual(result["status"], "published")
+        self.assertIn("Human review required", result["comment_body"])
 
     def test_local_only_preserves_explicit_opt_out(self):
         self.empty_local()
         result = self.run_case(local_only=True)
         self.assertTrue(result["review_required"])
         self.jira.search_rovo_candidates.assert_not_called()
-        self.agent.assert_not_called()
 
     def test_approved_rule_does_not_need_rovo_or_a_model_relevance_score(self):
         self.empty_local()
@@ -323,7 +268,25 @@ class RoutingTests(unittest.TestCase):
         self.jira.issue.assert_not_called()
         self.jira.search_local_history.assert_not_called()
         self.jira.search_rovo_candidates.assert_not_called()
-        self.agent.assert_not_called()
+
+    def test_model_calls_and_prompts_are_saved_with_the_investigation(self):
+        from falloutassist_next import prompt_log
+        original = self.draft.side_effect
+        def recorded(state):
+            with prompt_log.record("draft", "test-v1", "system text", "user prompt for SAC-999"):
+                return original(state)
+        self.draft.side_effect = recorded
+        token = prompt_log.start()
+        try:
+            self.run_case()
+        finally:
+            prompt_log.reset(token)
+        from falloutassist_next.web import investigation
+        saved = investigation(self.last_id, {"email": "tester"})
+        self.assertEqual(len(saved["llm_calls"]), 1)
+        call = saved["llm_calls"][0]
+        self.assertEqual((call["stage"], call["status"], call["user"]), ("draft", "ok", "user prompt for SAC-999"))
+        self.assertIsInstance(call["elapsed_ms"], int)
 
     def test_route_explanation_and_source_urls_survive_persistence(self):
         self.run_case()
@@ -339,7 +302,8 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(result["review_required"])
         self.assertEqual(result["draft"]["steps"], [])
         self.assertNotIn("Delete the customer account", result["comment_body"])
-        self.jira.publish_comment.assert_not_called()
+        self.assertEqual(result["status"], "published")
+        self.assertIn("Human review required", result["comment_body"])
 
     def test_knowledge_package_preserves_route_flags_without_changing_its_graph(self):
         from falloutassist_next.knowledge_router import _assemble_node, _build_graph
@@ -348,22 +312,61 @@ class RoutingTests(unittest.TestCase):
         local = {"tier": "low", "review_required": True, "retrieval_route": [{"stage": "local_search", "status": "empty"}],
                  "source_details": [{"key": "SAC-100", "url": "https://jira.example/browse/SAC-100"}]}
         package = _assemble_node({"falloutassist": {"status": "completed", "elapsed_ms": 1, "result": local},
-            "rovo_a2a": {"status": "unavailable", "elapsed_ms": 1}, "job_id": "test", "issue_key": "SAC-999",
+            "job_id": "test", "issue_key": "SAC-999",
             "job_started": monotonic(), "created_at": stamp, "started_at": stamp})["package"]
         self.assertTrue(package["proposals"]["falloutassist"]["review_required"])
         self.assertEqual(package["proposals"]["falloutassist"]["retrieval_route"], local["retrieval_route"])
-        self.assertIn("rovo_a2a", _build_graph().get_graph().nodes)
+        self.assertEqual(set(package["proposals"]), {"falloutassist"})
+        self.assertNotIn("rovo_a2a", _build_graph().get_graph().nodes)
 
     def test_configurable_two_source_rule_and_threshold_validation(self):
         self.empty_local()
         self.remote([source("SAC-100"), source("SAC-101")])
         result = self.run_case(settings={**DEFAULTS, "routing_min_sources": 2})
         self.assertEqual(result["tier"], "high")
-        self.agent.assert_not_called()
-        for key, value in (("routing_min_sources", 0), ("routing_min_llm_relevance", 1.1),
-                           ("rovo_agent_budget_seconds", 0)):
+        for key, value in (("routing_min_sources", 0), ("routing_min_llm_relevance", 1.1)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validated_settings({key: value})
+
+
+
+    def test_weak_combined_evidence_ends_in_review_without_an_external_agent(self):
+        self.empty_local()
+        result = self.run_case(publish=True)
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["tier"], "low")
+        self.assertEqual(result["draft"]["steps"], [])
+        self.assertEqual(result["status"], "published")
+        self.assertIn("Human review required", result["comment_body"])
+        self.assertFalse(any("agent" in event["stage"] for event in result["retrieval_route"]))
+        self.assertNotIn("rovo_agent", workflow.GRAPH.get_graph().nodes)
+
+    def test_incompatible_procedures_require_manual_comparison(self):
+        self.jira.search_local_history.return_value["candidates"] = [source(), source("SAC-101", comment="Reset the insurance account status in Salesforce")]
+        result = self.run_case(publish=True)
+        self.assertTrue(result["review_required"])
+        self.assertIn(result["tier"], {"medium", "low"})
+        self.assertIn("Human review required", result["comment_body"])
+        self.assertNotIn("suggestion is loading", result["comment_body"])
+
+
+    def test_open_related_tickets_are_context_not_historical_fix_sources(self):
+        self.jira.issue.return_value[1]["ticket_context"] = {"identifiers": {"values": {"msisdn": "55500000005"}}}
+        self.jira._search.return_value = [{"key": "SAC-200", "fields": {
+            "customfield_10860": "55500000005", "status": {"name": "In Progress"}}}]
+        self.jira.base_url.return_value = "https://jira.example"
+        result = self.run_case()
+        self.assertEqual(result["related_tickets"]["tickets"][0]["key"], "SAC-200")
+        self.assertIn("Related open Jira tickets", result["comment_body"])
+        self.assertIn("SAC-200", result["comment_body"])
+        self.assertNotIn("SAC-200", [item["key"] for item in result["candidates"]])
+
+    def test_open_ticket_timeout_does_not_erase_strong_historical_evidence(self):
+        with patch("falloutassist_next.related_tickets.lookup", side_effect=TimeoutError()):
+            result = self.run_case()
+        self.assertEqual(result["related_tickets"]["status"], "timeout")
+        self.assertEqual(result["tier"], "high")
+        self.assertIn("Lookup could not complete", result["comment_body"])
 
 
 class DeadlineTests(unittest.TestCase):
@@ -376,6 +379,7 @@ class DeadlineTests(unittest.TestCase):
             self.assertLess(monotonic() - started, .25)
         finally:
             release.set()
+
 
 
 if __name__ == "__main__":

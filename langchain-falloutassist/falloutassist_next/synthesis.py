@@ -191,7 +191,9 @@ def _cache_context(version: dict) -> tuple[dict, dict, str, str]:
                      for doc in version["source_comments"]],
         "prompt": PROMPT_VERSION,
         "model": {key: config_value(key) for key in (
-            "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_CHAT_DEPLOYMENT", "AZURE_OPENAI_API_VERSION")},
+            "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_CHAT_DEPLOYMENT", "AZURE_OPENAI_API_VERSION",
+            "CHAT_PROVIDER", "OPENAI_CHAT_MODEL", "OPENAI_CHAT_REASONING_EFFORT",
+            "AZURE_RESPONSES_ENDPOINT", "AZURE_RESPONSES_DEPLOYMENT", "AZURE_RESPONSES_REASONING_EFFORT")},
         "temperature": settings["temperature"],
     }, sort_keys=True).encode()).hexdigest()
     cache_key = f"workaround_synthesis:{version['id']}"

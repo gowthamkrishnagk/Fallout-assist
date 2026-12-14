@@ -3,31 +3,56 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import time
 
 from falloutassist_next import storage
 from falloutassist_next.service import ingest_once, scan_once
 
 
+def _graceful_exit(signum, _frame) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--loop", action="store_true")
+    parser.add_argument("--analytics-loop", action="store_true", help="Dedicated daily reporting worker; never runs ticket scans")
     args = parser.parse_args()
-    if not args.once and not args.loop:
-        parser.error("Choose --once or --loop")
+    if not args.once and not args.loop and not args.analytics_loop:
+        parser.error("Choose --once, --loop or --analytics-loop")
     storage.initialize()
+    # systemd stops the worker with SIGTERM. Raising SystemExit lets each job's
+    # finally block release the lease it owns instead of leaving it to expire.
+    signal.signal(signal.SIGTERM, _graceful_exit)
+    if args.analytics_loop:
+        from falloutassist_next.fallout_analytics import scheduled_tick
+        while True:
+            print(scheduled_tick(), flush=True)
+            if args.once:
+                return
+            time.sleep(5)
+    from falloutassist_next import progressive_reviews
+    progressive_reviews.dispatch()
     next_ingest = next_scan = 0.0
     previous_intervals = None
     while True:
+        progressive_reviews.dispatch()
         settings = storage.settings()
         now = time.monotonic()
-        intervals = (settings["ingest_interval_minutes"], settings["scan_interval_minutes"])
-        if previous_intervals is not None:
+        intervals = (settings["ingest_interval_minutes"], settings["scan_interval_seconds"])
+        if previous_intervals is None:
+            # The full history was ingested during deployment. Start the first
+            # inflow scan immediately, then wait the configured interval before
+            # running another history sync.
+            next_ingest = now + intervals[0] * 60 if intervals[0] else float("inf")
+            next_scan = now if intervals[1] else float("inf")
+        else:
             if intervals[0] != previous_intervals[0]:
                 next_ingest = now + intervals[0] * 60 if intervals[0] else float("inf")
             if intervals[1] != previous_intervals[1]:
-                next_scan = now + intervals[1] * 60 if intervals[1] else float("inf")
+                next_scan = now + intervals[1] if intervals[1] else float("inf")
         previous_intervals = intervals
         if settings["ingest_interval_minutes"] and now >= next_ingest:
             try:
@@ -35,12 +60,12 @@ def main() -> None:
             except Exception as exc:
                 print(f"Ingestion failed: {type(exc).__name__}: {exc}", flush=True)
             next_ingest = time.monotonic() + settings["ingest_interval_minutes"] * 60
-        if settings["scan_interval_minutes"] and now >= next_scan:
+        if settings["scan_interval_seconds"] and now >= next_scan:
             try:
                 print(scan_once(), flush=True)
             except Exception as exc:
                 print(f"Scan failed: {type(exc).__name__}: {exc}", flush=True)
-            next_scan = time.monotonic() + settings["scan_interval_minutes"] * 60
+            next_scan = time.monotonic() + settings["scan_interval_seconds"]
         if args.once:
             return
         time.sleep(5)

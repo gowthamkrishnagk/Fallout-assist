@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import html
-import logging
 import base64
 import json
+import logging
 import os
 import re
 import secrets
 import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, quote
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -20,64 +21,62 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from requests import HTTPError, RequestException
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import documents, storage, rovo_a2a, knowledge_router, api_docs
+from . import documents, storage, knowledge_router, progressive_reviews, api_docs, sop_bundle, ops
+from . import fallout_analytics
 from .config import PROJECT_DIR, config_value, database_backend, feedback_secret, session_secret
 from .plugins import ISSUE_KEY, JiraPlugin, registry
 from .specialist_registry import specialist_registry
-from .service import ingest_once, scan_once
+from .service import clear_and_reingest, ingest_once, ingestion_state, scan_once
 from .workflow import investigate
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     storage.initialize()
+    _bootstrap_admin_from_environment()
     knowledge_router.resume_pending()
+    progressive_reviews.dispatch()
     yield
 
 
 app = FastAPI(title="FalloutAssist API", lifespan=lifespan)
 
 
-def _rovo_public_base_url(request: Request) -> str:
-    """Return the canonical browser origin used for the Rovo OAuth redirect.
-
-    A reverse proxy may terminate HTTPS before forwarding to Uvicorn. In that
-    deployment the explicit origin avoids constructing an HTTP redirect URI
-    from the internal app listener or an untrusted forwarded header.
-    """
-    configured = os.getenv("ROVO_PUBLIC_BASE_URL", "").strip()
-    return configured or str(request.base_url)
-
-
 def _secure_session_cookie() -> bool:
     override = os.getenv("SESSION_COOKIE_SECURE", "").strip().lower()
-    https_origin = os.getenv("ROVO_PUBLIC_BASE_URL", "").strip().lower().startswith("https://")
+    # Preserve the old deployment origin as a cookie-security alias during upgrade.
+    origin = os.getenv("APP_PUBLIC_BASE_URL", "") or os.getenv("ROVO_PUBLIC_BASE_URL", "")
+    https_origin = origin.strip().lower().startswith("https://")
     return override == "true" or (override not in {"false", "0", "no"} and https_origin)
 
 
-class _OAuthLogFilter(logging.Filter):
-    def filter(self, record):
-        # OAuth codes and state must not appear in Uvicorn's access logs.
-        if isinstance(record.args, tuple) and len(record.args) == 5:
-            args = list(record.args)
-            if str(args[2]).split("?", 1)[0] == rovo_a2a.CALLBACK_PATH:
-                args[2] = rovo_a2a.CALLBACK_PATH
-                record.args = tuple(args)
-        return True
-
-
-logging.getLogger("uvicorn.access").addFilter(_OAuthLogFilter())
 app.add_middleware(SessionMiddleware, secret_key=session_secret(),
                    session_cookie="fa_next_session", same_site="lax",
                    https_only=_secure_session_cookie())
 
 
-_OPEN_ACCESS_USER = {"id": "open-access", "email": "open-access", "role": "admin"}
+def _bootstrap_admin_from_environment() -> None:
+    """Optionally create the first admin from FALLOUTASSIST_ADMIN_USERNAME/PASSWORD."""
+    username = os.getenv("FALLOUTASSIST_ADMIN_USERNAME", "").strip()
+    password = os.getenv("FALLOUTASSIST_ADMIN_PASSWORD", "")
+    if username and password and storage.user_count() == 0:
+        storage.create_user(username, password, "admin", "bootstrap")
 
 
-def _current_user(request: Request) -> dict:
-    """Return the anonymous operator identity; this deployment has no UI login."""
-    return dict(_OPEN_ACCESS_USER)
+def _identity(user: dict) -> dict:
+    # "email" stays the actor field used throughout the audit log.
+    return {**user, "email": user["username"]}
+
+
+def _current_user(request: Request) -> dict | None:
+    """The signed-in dashboard user, or None. Deleted users lose their session."""
+    user_id = request.session.get("user_id")
+    user = storage.get_user(user_id) if user_id else None
+    if user_id and not user:
+        request.session.pop("user_id", None)
+    return _identity(user) if user else None
 
 
 def _csrf_token(request: Request) -> str:
@@ -95,11 +94,30 @@ def _check_csrf(request: Request, submitted: str = "") -> None:
         raise HTTPException(403, "Invalid CSRF token")
 
 
-def _admin(request: Request) -> dict:
-    """Provide the dashboard operator or a validated service identity."""
+_SERVICE_IDENTITY = {"id": "falloutassist-api", "username": "falloutassist_api",
+                     "email": "falloutassist_api", "role": "admin"}
+
+
+def _signed_in(request: Request) -> dict:
     if _api_key_authenticated(request):
-        return {"id": "falloutassist-api", "email": "falloutassist_api", "role": "admin"}
-    return dict(_OPEN_ACCESS_USER)
+        return dict(_SERVICE_IDENTITY)
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(401, "Sign in to FalloutAssist first")
+    return user
+
+
+def _viewer(request: Request) -> dict:
+    """Any signed-in user (admin or viewer), or a valid service API key."""
+    return _signed_in(request)
+
+
+def _admin(request: Request) -> dict:
+    """An admin user or a valid service API key; viewers are read-only."""
+    user = _signed_in(request)
+    if user["role"] != "admin":
+        raise HTTPException(403, "This action needs an admin account")
+    return user
 
 
 def _api_key_authenticated(request: Request) -> bool:
@@ -143,16 +161,120 @@ def _signed(token: str) -> dict:
 
 @app.get("/")
 def home():
-    return FileResponse(PROJECT_DIR / "static" / "dashboard.html")
+    # Revalidate every load so a deployed UI change is never hidden by a stale cache.
+    return FileResponse(PROJECT_DIR / "static" / "dashboard.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/classic")
+def classic_dashboard():
+    """The earlier dashboard (agent chat, progressive reviews, fallout reports). Uses the same sign-in."""
+    return FileResponse(PROJECT_DIR / "static" / "classic.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/session")
 def me(request: Request):
-    return {"user": _current_user(request), "csrf": _csrf_token(request)}
+    return {"user": _current_user(request), "csrf": _csrf_token(request),
+            "needs_setup": storage.user_count() == 0,
+            "password_rules": {"min": storage.PASSWORD_MIN, "max": storage.PASSWORD_MAX}}
+
+
+def _start_session(request: Request, user: dict) -> dict:
+    request.session.clear()  # new session identity after sign-in
+    request.session["user_id"] = user["id"]
+    return {"user": _identity(user), "csrf": _csrf_token(request)}
+
+
+@app.post("/api/auth/setup")
+def auth_setup(body: dict, request: Request):
+    """Create the first admin. Only works while no dashboard user exists."""
+    _check_csrf(request)
+    if storage.user_count():
+        raise HTTPException(409, "An admin already exists. Sign in instead.")
+    try:
+        user = storage.create_user(str(body.get("username", "")), body.get("password"), "admin", "setup")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _start_session(request, user)
+
+
+@app.post("/api/auth/login")
+def auth_login(body: dict, request: Request):
+    _check_csrf(request)
+    user, reason = storage.authenticate(str(body.get("username", "")), str(body.get("password", "")))
+    if reason == "locked":
+        raise HTTPException(429, f"Too many failed attempts. Try again in {storage.LOCKOUT_MINUTES} minutes.")
+    if not user:
+        raise HTTPException(401, "Wrong username or password")
+    return _start_session(request, user)
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    _check_csrf(request)
+    request.session.clear()
+    return {"ok": True, "csrf": _csrf_token(request)}
+
+
+@app.post("/api/auth/password")
+def auth_change_password(body: dict, request: Request, user: dict = Depends(_viewer)):
+    """Change your own password; needs the current one."""
+    _check_csrf(request)
+    if user["id"] == _SERVICE_IDENTITY["id"]:
+        raise HTTPException(400, "Service keys have no password")
+    if not storage.verify_user_password(user["id"], str(body.get("current_password", ""))):
+        raise HTTPException(400, "Current password is wrong")
+    try:
+        storage.update_user(user["id"], user["email"], password=body.get("new_password"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/api/users")
+def users_list(_: dict = Depends(_admin)):
+    return {"users": storage.list_users(), "roles": list(storage.ROLES),
+            "password_rules": {"min": storage.PASSWORD_MIN, "max": storage.PASSWORD_MAX}}
+
+
+@app.post("/api/users", status_code=201)
+def users_create(body: dict, request: Request, admin: dict = Depends(_admin)):
+    _check_csrf(request)
+    try:
+        return storage.create_user(str(body.get("username", "")), body.get("password"),
+                                   str(body.get("role", "viewer")), admin["email"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put("/api/users/{user_id}")
+def users_update(user_id: str, body: dict, request: Request, admin: dict = Depends(_admin)):
+    _check_csrf(request)
+    try:
+        user = storage.update_user(user_id, admin["email"],
+                                   role=body.get("role") if "role" in body else None,
+                                   password=body.get("password") if body.get("password") else None)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not user:
+        raise HTTPException(404, "User not found")
+    return user
+
+
+@app.delete("/api/users/{user_id}")
+def users_delete(user_id: str, request: Request, admin: dict = Depends(_admin)):
+    _check_csrf(request)
+    if user_id == admin.get("id"):
+        raise HTTPException(400, "You cannot delete your own account")
+    try:
+        if not storage.delete_user(user_id, admin["email"]):
+            raise HTTPException(404, "User not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @app.get("/api/dashboard")
-def dashboard(_: dict = Depends(_admin)):
+def dashboard(_: dict = Depends(_viewer)):
     investigations = storage.latest_investigations(100)
     tiers = {tier: sum(1 for item in investigations if item["tier"] == tier)
              for tier in ("high", "medium", "low")}
@@ -160,11 +282,19 @@ def dashboard(_: dict = Depends(_admin)):
     jira_counts = storage.jira_ingestion_counts()
     return {"source_counts": storage.source_counts(),
             "ingest_running": storage.lease_active("jira_ingest"),
+            "ingestion_state": ingestion_state(),
             "ingested_documents": len(storage.all_document_keys()),
             "usable_documents": storage.usable_document_count(),
             "last_ingest": last_ingest,
             "database_backend": database_backend(),
-            "models": {"chat_deployment": config_value("AZURE_OPENAI_CHAT_DEPLOYMENT"),
+            # Non-secret values viewers need for links and read-only JQL display.
+            "jira_base_url": config_value("JIRA_BASE_URL"),
+            "history_jql": config_value("JIRA_INGEST_JQL"),
+            "inflow_jql": config_value("JIRA_INFLOW_JQL"),
+            "models": {"chat_provider": config_value("CHAT_PROVIDER"),
+                       "chat_model": config_value("OPENAI_CHAT_MODEL"),
+                       "azure_responses_deployment": config_value("AZURE_RESPONSES_DEPLOYMENT"),
+                       "chat_deployment": config_value("AZURE_OPENAI_CHAT_DEPLOYMENT"),
                        "embedding": config_value("EMBEDDING_MODEL")},
             "uploaded_documents": len(documents.list_documents()),
             "jira_documents": jira_counts["stored"],
@@ -178,23 +308,94 @@ def dashboard(_: dict = Depends(_admin)):
 
 
 @app.get("/api/documents")
-def document_list(_: dict = Depends(_admin)):
+def document_list(_: dict = Depends(_viewer)):
     return {"documents": documents.list_documents()}
+
+
+@app.get("/api/fallout-reports")
+def fallout_reports(snapshot_id: str = "", _: dict = Depends(_admin)):
+    """Latest complete rolling-30-day top 10, historical snapshots and worker status."""
+    result = fallout_analytics.report(snapshot_id or None)
+    if snapshot_id and result is None:
+        raise HTTPException(404, "Report snapshot not found")
+    return {"report": result, "snapshots": fallout_analytics.history(), "job": fallout_analytics.job()}
+
+
+@app.get("/api/fallout-reports/patterns/{pattern_id}")
+def fallout_pattern(pattern_id: str, snapshot_id: str = "", _: dict = Depends(_admin)):
+    """Business variants and gated suggestions for one ranked failure signature."""
+    result = fallout_analytics.report(snapshot_id or None)
+    pattern = next((p for p in (result or {}).get("patterns", []) if p["id"] == pattern_id), None)
+    if not pattern:
+        raise HTTPException(404, "Pattern not found in this report")
+    return pattern
+
+
+@app.post("/api/fallout-reports/refresh", status_code=202)
+def fallout_report_refresh(request: Request, _: dict = Depends(_admin)):
+    """Queue a read-only report refresh; a dedicated analytics worker performs the work."""
+    _check_csrf(request)
+    result = fallout_analytics.submit()
+    if result.get("busy"):
+        raise HTTPException(409, "Another reporting submission is in progress")
+    return {**result, "status_url": f"/api/fallout-reports/jobs/{result['id']}"}
+
+
+@app.get("/api/fallout-reports/jobs/{job_id}")
+def fallout_report_job(job_id: str, _: dict = Depends(_admin)):
+    result = fallout_analytics.job(job_id)
+    if not result:
+        raise HTTPException(404, "Report job not found")
+    return result
+
+
+@app.post("/api/embedding/check")
+def embedding_check(_: dict = Depends(_admin)):
+    """Make one explicit, bounded embedding request for the configuration alert."""
+    from .history import _embeddings_for_model
+    model = config_value("EMBEDDING_MODEL")
+    try:
+        vector = _embeddings_for_model(model).embed_query(
+            "FalloutAssist embedding connectivity check")
+        if not vector:
+            raise RuntimeError("The embedding service returned an empty vector")
+        return {"ok": True, "model": model, "dimensions": len(vector)}
+    except Exception as exc:
+        logger.exception("Embedding connectivity check failed (%s)", type(exc).__name__)
+        return {"ok": False, "model": model, "error_type": type(exc).__name__,
+                "message": "Embedding check failed. Verify the embedding deployment, endpoint, credentials, and quota."}
+
+
+@app.get("/api/documents/okf-template", response_class=FileResponse,
+         responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}})
+def document_okf_template(_: dict = Depends(_admin)):
+    """Download a draft OKF SOP template; fill in real evidence before use."""
+    return FileResponse(PROJECT_DIR / "docs" / "examples" / "okf-sop-template.md",
+                        media_type="text/markdown", filename="okf-sop-template.md")
 
 
 @app.post("/api/documents")
 def document_upload(request: Request, file: UploadFile = File(...), title: str = Form(""),
                     kind: str = Form("document"), step: str = Form(""), error: str = Form(""),
                     order_type: str = Form(""), order_reason: str = Form(""), release: str = Form(""),
+                    metadata_json: str = Form("", description="Optional SOP metadata JSON: type, status, version, tags, description, source_url and stale_after. Selected values override those fields in an OKF file; omitted values are preserved."),
                     admin: dict = Depends(_admin)):
     _check_csrf(request)
     try:
         if file.size is not None and file.size > documents.MAX_FILE_BYTES:
             raise HTTPException(413, "Files are limited to 10 MB.")
+        if len(metadata_json) > 16384:
+            raise ValueError("Upload metadata is limited to 16,384 characters.")
+        try:
+            metadata = json.loads(metadata_json) if metadata_json.strip() else None
+        except json.JSONDecodeError as exc:
+            raise ValueError("Upload metadata must be a valid JSON object.") from exc
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("Upload metadata must be a JSON object.")
         content = file.file.read(documents.MAX_FILE_BYTES + 1)
         return documents.add_document(file.filename or "", content, title, kind,
                                       {"step": step, "error": error, "order_type": order_type,
-                                       "order_reason": order_reason, "release": release}, admin["email"])
+                                       "order_reason": order_reason, "release": release}, admin["email"], metadata=metadata)
     except documents.IndexBusy as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -203,8 +404,19 @@ def document_upload(request: Request, file: UploadFile = File(...), title: str =
         file.file.close()
 
 
+@app.get("/api/documents/knowledge-files/{name}", response_class=FileResponse,
+         responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}})
+def knowledge_navigation(name: Literal["index", "log", "procedures"], _: dict = Depends(_admin)):
+    """Download the managed knowledge contents page, change log or procedure listing."""
+    relative = {"index": "index.md", "log": "log.md", "procedures": "procedures/index.md"}[name]
+    path = sop_bundle.root() / relative
+    if not path.is_file():
+        raise HTTPException(404, "No knowledge navigation file yet. Upload an SOP first.")
+    return FileResponse(path, media_type="text/markdown", filename=path.name)
+
+
 @app.get("/api/documents/{document_id}")
-def document_detail(document_id: str, _: dict = Depends(_admin)):
+def document_detail(document_id: str, _: dict = Depends(_viewer)):
     item = documents.document(document_id)
     if item is None:
         raise HTTPException(404, "Document not found")
@@ -212,12 +424,25 @@ def document_detail(document_id: str, _: dict = Depends(_admin)):
 
 
 @app.get("/api/documents/{document_id}/file")
-def document_file(document_id: str, _: dict = Depends(_admin)):
+def document_file(document_id: str, _: dict = Depends(_viewer)):
     item = documents.document(document_id, include_file=True)
     if item is None:
         raise HTTPException(404, "Document not found")
     return Response(base64.b64decode(item["file_base64"]), media_type=item["media_type"],
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(item["filename"], safe=""),
+                             "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/documents/{document_id}/okf", response_class=Response,
+         responses={200: {"content": {"text/markdown": {"schema": {"type": "string"}}}}})
+def document_okf_export(document_id: str, request: Request, _: dict = Depends(_admin)):
+    """Export an uploaded document as OKF Markdown, retaining source text and context."""
+    item = documents.document(document_id)
+    if item is None:
+        raise HTTPException(404, "Document not found")
+    original_url = str(request.base_url).rstrip("/") + f"/api/documents/{document_id}/file"
+    return Response(documents.export_okf(item, original_url), media_type="text/markdown",
+                    headers={"Content-Disposition": f'attachment; filename="{document_id}.okf.md"',
                              "X-Content-Type-Options": "nosniff"})
 
 
@@ -240,6 +465,8 @@ def document_delete(document_id: str, request: Request, admin: dict = Depends(_a
         deleted = documents.delete_document(document_id, admin["email"])
     except documents.IndexBusy as exc:
         raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
     if not deleted:
         raise HTTPException(404, "Document not found")
     return {"ok": True}
@@ -247,14 +474,14 @@ def document_delete(document_id: str, request: Request, admin: dict = Depends(_a
 
 @app.get("/api/sources")
 def sources(tier: str = "", limit: int = 100, offset: int = 0,
-            _: dict = Depends(_admin)):
+            _: dict = Depends(_viewer)):
     if tier not in ("", "high", "medium", "low") or not 1 <= limit <= 500 or offset < 0:
         raise HTTPException(400, "Invalid source filter")
     return {"rows": storage.source_rows(tier, limit, offset), "counts": storage.source_counts()}
 
 
 @app.get("/api/sources/{source_key}")
-def source_detail(source_key: str, _: dict = Depends(_admin)):
+def source_detail(source_key: str, _: dict = Depends(_viewer)):
     item = storage.source_detail(source_key)
     if not item:
         raise HTTPException(404, "Source not found")
@@ -263,7 +490,7 @@ def source_detail(source_key: str, _: dict = Depends(_admin)):
 
 @app.get("/api/workarounds")
 def workarounds(order_reason: str = "", step: str = "", error: str = "",
-                issue_key: str = "", limit: int = 100, _: dict = Depends(_admin)):
+                issue_key: str = "", limit: int = 100, _: dict = Depends(_viewer)):
     issue_key = issue_key.strip().upper()
     if (not 1 <= limit <= 250 or any(len(value) > 300 for value in (order_reason, step, error))
             or (issue_key and not ISSUE_KEY.fullmatch(issue_key))):
@@ -287,7 +514,7 @@ def record_workaround_outcome(version_id: str, body: dict, request: Request,
 
 
 @app.get("/api/workaround-versions/{version_id}")
-def workaround_version_detail(version_id: str, _: dict = Depends(_admin)):
+def workaround_version_detail(version_id: str, _: dict = Depends(_viewer)):
     """Serve source comments and valid saved synthesis without starting model work."""
     version = storage.workaround_version(version_id)
     if not version:
@@ -309,14 +536,14 @@ def workaround_synthesis(version_id: str, request: Request, admin: dict = Depend
 
 
 @app.get("/api/investigations")
-def investigations(limit: int = 100, _: dict = Depends(_admin)):
+def investigations(limit: int = 100, _: dict = Depends(_viewer)):
     if not 1 <= limit <= 500:
         raise HTTPException(400, "Invalid limit")
     return storage.latest_investigations(limit)
 
 
 @app.get("/api/investigations/{investigation_id}")
-def investigation(investigation_id: str, _: dict = Depends(_admin)):
+def investigation(investigation_id: str, _: dict = Depends(_viewer)):
     item = storage.investigation(investigation_id)
     if not item:
         raise HTTPException(404, "Investigation not found")
@@ -332,30 +559,62 @@ def investigation(investigation_id: str, _: dict = Depends(_admin)):
     item["retrieval_route"] = item["settings"].get("retrieval_route", [])
     item["review_required"] = item["settings"].get("review_required", item["tier"] == "low")
     item["source_details"] = item["settings"].get("source_details", [])
+    item["llm_calls"] = item["settings"].get("llm_calls", [])
     return item
 
 
+@app.get("/api/ops/overview")
+def ops_overview(hours: int = 24, _: dict = Depends(_viewer)):
+    """Read-only monitoring summary and derived alerts for a time window."""
+    if not 1 <= hours <= 720:
+        raise HTTPException(400, "hours must be between 1 and 720")
+    return ops.overview(hours)
+
+
+@app.get("/api/ops/investigations")
+def ops_investigations(limit: int = 100, tier: str = "", status: str = "", review: str = "",
+                       issue: str = "", failed: bool = False, _: dict = Depends(_viewer)):
+    """Compact investigation list with retrieval-route stage statuses for tracing."""
+    if (not 1 <= limit <= 500 or tier not in ("", "high", "medium", "low")
+            or review not in ("", "yes", "no") or len(status) > 40 or len(issue) > 45):
+        raise HTTPException(400, "Invalid investigation filter")
+    return {"rows": ops.investigation_rows(limit, tier, status, review, issue, failed)}
+
+
+@app.get("/api/ops/feedback-trend")
+def ops_feedback_trend(days: int = 30, _: dict = Depends(_viewer)):
+    if not 1 <= days <= 180:
+        raise HTTPException(400, "days must be between 1 and 180")
+    return ops.feedback_trend(days)
+
+
+@app.get("/api/ops/evaluations")
+def ops_evaluations(_: dict = Depends(_viewer)):
+    """Retrieval evaluation reports written by evaluate_retrieval.py on this host."""
+    return ops.evaluation_reports()
+
+
 @app.get("/api/feedback")
-def feedback_list(limit: int = 100, _: dict = Depends(_admin)):
+def feedback_list(limit: int = 100, _: dict = Depends(_viewer)):
     if not 1 <= limit <= 500:
         raise HTTPException(400, "Invalid limit")
     return storage.recent_feedback(limit)
 
 
 @app.get("/api/audit")
-def audit_list(limit: int = 100, _: dict = Depends(_admin)):
+def audit_list(limit: int = 100, _: dict = Depends(_viewer)):
     if not 1 <= limit <= 500:
         raise HTTPException(400, "Invalid limit")
     return storage.recent_audit(limit)
 
 
 @app.get("/api/audit/verify")
-def audit_verify(_: dict = Depends(_admin)):
+def audit_verify(_: dict = Depends(_viewer)):
     return storage.verify_audit()
 
 
 @app.get("/api/settings")
-def get_settings(_: dict = Depends(_admin)):
+def get_settings(_: dict = Depends(_viewer)):
     return storage.settings()
 
 
@@ -363,7 +622,12 @@ def get_settings(_: dict = Depends(_admin)):
 def put_settings(body: dict, request: Request, admin: dict = Depends(_admin)):
     _check_csrf(request)
     try:
-        return storage.update_settings(body, admin["email"])
+        changes = dict(body)
+        # Translate legacy minute-based clients unless they send the newer
+        # seconds setting explicitly.
+        if "scan_interval_minutes" in changes and "scan_interval_seconds" not in changes:
+            changes["scan_interval_seconds"] = changes["scan_interval_minutes"] * 60
+        return storage.update_settings(changes, admin["email"])
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -373,80 +637,19 @@ def get_connections(_: dict = Depends(_admin)):
     return storage.connection_snapshot()
 
 
-@app.get("/api/rovo-a2a")
-def rovo_a2a_status(_: dict = Depends(_admin)):
-    return rovo_a2a.status()
-
-
-@app.post("/api/rovo-a2a/connect")
-def rovo_a2a_connect(request: Request, admin: dict = Depends(_admin)):
-    _check_csrf(request)
-    browser = request.session.setdefault("rovo_a2a_browser", secrets.token_urlsafe(32))
-    try:
-        return rovo_a2a.start(_rovo_public_base_url(request), admin["id"], browser)
-    except rovo_a2a.A2AError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.get("/api/rovo-a2a/callback")
-def rovo_a2a_callback(request: Request, code: str = "", state: str = "", error: str = "",
-                      admin: dict = Depends(_admin)):
-    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    try:
-        if error:
-            raise rovo_a2a.A2AError("Atlassian sign-in was cancelled or denied. Start the connection again.")
-        rovo_a2a.finish(state, code, admin, request.session.get("rovo_a2a_browser", ""))
-    except rovo_a2a.A2AError as exc:
-        return HTMLResponse("<!doctype html><title>Rovo connection</title><main><h1>Rovo connection needs attention</h1>"
-                            f"<p>{html.escape(str(exc))}</p><a href='/?rovo=retry'>Return to FalloutAssist</a></main>",
-                            status_code=400, headers=headers)
-    return RedirectResponse("/?rovo=connected", status_code=303, headers=headers)
-
-
-@app.post("/api/rovo-a2a/disconnect")
-def rovo_a2a_disconnect(request: Request, admin: dict = Depends(_admin)):
-    _check_csrf(request)
-    try:
-        rovo_a2a.disconnect(admin["email"])
-    except rovo_a2a.A2AError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return {"ok": True}
-
-
-@app.post("/api/rovo-a2a/preview")
-def rovo_a2a_preview(body: dict, request: Request, admin: dict = Depends(_admin)):
-    _check_csrf(request)
-    try:
-        return rovo_a2a.resolution(body.get("issue_key", ""), body.get("source_keys", []), admin["email"])
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except rovo_a2a.A2ABusyError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except rovo_a2a.A2AError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    except RequestException as exc:
-        raise HTTPException(
-            502,
-            "Could not reach Jira or Atlassian while preparing the Rovo preview. "
-            "Check the local network, proxy, and TLS trust settings.",
-        ) from exc
-
-
 @app.post("/api/knowledge/jobs", status_code=202)
 def start_knowledge_job(body: dict, request: Request, actor: str = Depends(_knowledge_actor)):
-    """Queue FA and Rovo suggestions for a downstream agent; this route is read-only."""
+    """Queue a FalloutAssist knowledge package; this route is read-only."""
     if actor != "knowledge_agent":
         _check_csrf(request)
     issue_key = str(body.get("issue_key", "")).strip().upper()
     source_keys = body.get("source_keys", [])
     if not ISSUE_KEY.fullmatch(issue_key):
         raise HTTPException(400, "Enter a valid Jira ticket key.")
-    if (not isinstance(source_keys, list) or len(source_keys) > 5
-            or any(not isinstance(key, str) or not ISSUE_KEY.fullmatch(key)
-                   for key in source_keys)):
-        raise HTTPException(400, "Use up to five valid historical Jira ticket keys.")
+    if source_keys != []:
+        raise HTTPException(400, "Submit issue_key only; independent agent source selection has been removed.")
     try:
-        result = knowledge_router.submit(issue_key, source_keys, actor)
+        result = knowledge_router.submit(issue_key, actor)
     except RuntimeError as exc:
         raise HTTPException(429, str(exc), headers={"Retry-After": "10"}) from exc
     storage.audit(actor, "knowledge_package_requested", issue_key,
@@ -556,10 +759,37 @@ def ingest(body: dict, request: Request, admin: dict = Depends(_admin)):
     return ingest_once(admin["email"], full=full)
 
 
+@app.post("/api/chat")
+def chat_turn(body: dict, request: Request, user: dict = Depends(_viewer)):
+    """One read-only chat turn; returns the answer, every tool call made, and citations."""
+    _check_csrf(request)
+    from . import chat
+    try:
+        return chat.answer(body.get("messages"), user["email"], storage.settings()["langfuse_enabled"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/ingest/reset")
+def ingest_reset(body: dict, request: Request, admin: dict = Depends(_admin)):
+    """Clear all ingested Jira history and rebuild it from the saved history JQL."""
+    _check_csrf(request)
+    if body.get("confirm") != "CLEAR":
+        raise HTTPException(400, 'Send {"confirm": "CLEAR"} to clear and re-ingest Jira history')
+    try:
+        return clear_and_reingest(admin["email"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/ingestion/status")
-def ingestion_status(_: dict = Depends(_admin)):
+def ingestion_status(_: dict = Depends(_viewer)):
     """Stored Jira totals, latest completed ingest metrics and current configuration."""
     return {"running": storage.lease_active("jira_ingest"),
+            # running | waiting_for_lease | stale_recoverable | failed | completed | idle
+            "state": ingestion_state(),
             "totals": storage.jira_ingestion_counts(),
             "last_completed_run": storage.latest_ingestion(),
             "configuration": {"history_jql": config_value("JIRA_INGEST_JQL"),
@@ -580,8 +810,69 @@ def preview(body: dict, request: Request, admin: dict = Depends(_admin)):
                        local_only=body.get("local_only") is True)
 
 
+@app.post("/api/progressive-reviews", status_code=202)
+def start_progressive_review(body: dict, request: Request, admin: dict = Depends(_admin)):
+    _check_csrf(request)
+    publish = body.get("publish", False)
+    if not isinstance(publish, bool):
+        raise HTTPException(400, "Publish must be true or false")
+    try:
+        return progressive_reviews.submit(str(body.get("issue_key", "")), admin["email"], publish=publish)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(429, str(exc)) from exc
+
+
+@app.post("/api/agent-chat")
+def agent_chat(body: dict, request: Request, admin: dict = Depends(_admin)):
+    _check_csrf(request)
+    from .agent_chat import respond
+    try:
+        return respond(body.get('message', ''), body.get('previous_key', ''),
+                       body.get('previous_job', ''), admin['email'])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(429, str(exc)) from exc
+
+
+@app.post("/api/chat-model/check")
+def check_chat_model(request: Request, _: dict = Depends(_admin)):
+    _check_csrf(request)
+    from .agent import chat_model
+    from .execution import call
+    try:
+        model = chat_model(0.0, timeout=20)
+        call(model.invoke, 25, "Reply OK.")
+        return {"ok": True, "message": "Chat model responded successfully."}
+    except Exception as exc:
+        return {"ok": False, "error_type": type(exc).__name__,
+                "message": "Chat model check failed. Check the selected provider, endpoint, deployment, key, permissions and network."}
+
+
+@app.get("/api/progressive-reviews")
+def find_progressive_review(issue_key: str, investigation_id: str, _: dict = Depends(_admin)):
+    key = issue_key.strip().upper()
+    if not ISSUE_KEY.fullmatch(key) or not re.fullmatch(r"[0-9a-f]{32}", investigation_id):
+        raise HTTPException(400, "Enter a valid ticket and investigation ID")
+    job_id = storage.progressive_review_for_investigation(key, investigation_id)
+    return {"job": progressive_reviews.public_job(job_id) if job_id else None}
+
+
+@app.get("/api/progressive-reviews/{job_id}")
+def get_progressive_review(job_id: str, _: dict = Depends(_admin)):
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(404, "Review not found")
+    result = progressive_reviews.public_job(job_id)
+    if result is None:
+        raise HTTPException(404, "Review not found")
+    progressive_reviews.dispatch()
+    return result
+
+
 @app.get("/api/rules")
-def list_rules(_: dict = Depends(_admin)):
+def list_rules(_: dict = Depends(_viewer)):
     return storage.rules()
 
 
