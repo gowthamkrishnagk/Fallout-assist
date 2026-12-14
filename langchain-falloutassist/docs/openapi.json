@@ -25,6 +25,26 @@
         ]
       }
     },
+    "/classic": {
+      "get": {
+        "summary": "Classic Dashboard",
+        "description": "The earlier dashboard (agent chat, progressive reviews, fallout reports). Uses the same sign-in.",
+        "operationId": "classic_dashboard_classic_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ]
+      }
+    },
     "/api/session": {
       "get": {
         "summary": "Me",
@@ -41,6 +61,426 @@
         },
         "tags": [
           "Supporting APIs"
+        ]
+      }
+    },
+    "/api/auth/setup": {
+      "post": {
+        "summary": "Auth Setup",
+        "description": "Create the first admin. Only works while no dashboard user exists.",
+        "operationId": "auth_setup_api_auth_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Auth Login",
+        "operationId": "auth_login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Auth Logout",
+        "operationId": "auth_logout_api_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/auth/password": {
+      "post": {
+        "summary": "Auth Change Password",
+        "description": "Change your own password; needs the current one.",
+        "operationId": "auth_change_password_api_auth_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/users": {
+      "get": {
+        "summary": "Users List",
+        "operationId": "users_list_api_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Users Create",
+        "operationId": "users_create_api_users_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/users/{user_id}": {
+      "put": {
+        "summary": "Users Update",
+        "operationId": "users_update_api_users__user_id__put",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Users Delete",
+        "operationId": "users_delete_api_users__user_id__delete",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
         ]
       }
     },
@@ -150,6 +590,328 @@
           },
           {
             "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/fallout-reports": {
+      "get": {
+        "summary": "Fallout Reports",
+        "description": "Latest complete rolling-30-day top 10, historical snapshots and worker status.",
+        "operationId": "fallout_reports_api_fallout_reports_get",
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Snapshot Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Ingestion APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/fallout-reports/patterns/{pattern_id}": {
+      "get": {
+        "summary": "Fallout Pattern",
+        "description": "Business variants and gated suggestions for one ranked failure signature.",
+        "operationId": "fallout_pattern_api_fallout_reports_patterns__pattern_id__get",
+        "parameters": [
+          {
+            "name": "pattern_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pattern Id"
+            }
+          },
+          {
+            "name": "snapshot_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Snapshot Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Ingestion APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/fallout-reports/refresh": {
+      "post": {
+        "summary": "Fallout Report Refresh",
+        "description": "Queue a read-only report refresh; a dedicated analytics worker performs the work.",
+        "operationId": "fallout_report_refresh_api_fallout_reports_refresh_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Ingestion APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/fallout-reports/jobs/{job_id}": {
+      "get": {
+        "summary": "Fallout Report Job",
+        "operationId": "fallout_report_job_api_fallout_reports_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Ingestion APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/embedding/check": {
+      "post": {
+        "summary": "Embedding Check",
+        "description": "Make one explicit, bounded embedding request for the configuration alert.",
+        "operationId": "embedding_check_api_embedding_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/documents/okf-template": {
+      "get": {
+        "summary": "Document Okf Template",
+        "description": "Download a draft OKF SOP template; fill in real evidence before use.",
+        "operationId": "document_okf_template_api_documents_okf_template_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Documents and SOP APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/documents/knowledge-files/{name}": {
+      "get": {
+        "summary": "Knowledge Navigation",
+        "description": "Download the managed knowledge contents page, change log or procedure listing.",
+        "operationId": "knowledge_navigation_api_documents_knowledge_files__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "index",
+                "log",
+                "procedures"
+              ],
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Documents and SOP APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
           }
         ]
       }
@@ -279,6 +1041,58 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Documents and SOP APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/documents/{document_id}/okf": {
+      "get": {
+        "summary": "Document Okf Export",
+        "description": "Export an uploaded document as OKF Markdown, retaining source text and context.",
+        "operationId": "document_okf_export_api_documents__document_id__okf_get",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -848,6 +1662,237 @@
         ]
       }
     },
+    "/api/ops/overview": {
+      "get": {
+        "summary": "Ops Overview",
+        "description": "Read-only monitoring summary and derived alerts for a time window.",
+        "operationId": "ops_overview_api_ops_overview_get",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 24,
+              "title": "Hours"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Operations APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/ops/investigations": {
+      "get": {
+        "summary": "Ops Investigations",
+        "description": "Compact investigation list with retrieval-route stage statuses for tracing.",
+        "operationId": "ops_investigations_api_ops_investigations_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "tier",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Tier"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "review",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Review"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Issue"
+            }
+          },
+          {
+            "name": "failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Failed"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Operations APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/ops/feedback-trend": {
+      "get": {
+        "summary": "Ops Feedback Trend",
+        "operationId": "ops_feedback_trend_api_ops_feedback_trend_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 30,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Operations APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/ops/evaluations": {
+      "get": {
+        "summary": "Ops Evaluations",
+        "description": "Retrieval evaluation reports written by evaluate_retrieval.py on this host.",
+        "operationId": "ops_evaluations_api_ops_evaluations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Operations APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ]
+      }
+    },
     "/api/feedback": {
       "get": {
         "summary": "Feedback List",
@@ -1020,7 +2065,8 @@
                 "retrieval_top_k": 20,
                 "rerank_pool_k": 20,
                 "jira_review_top_k": 5,
-                "rovo_mcp_always_search": true
+                "rovo_mcp_always_search": true,
+                "scan_interval_seconds": 30
               }
             }
           }
@@ -1067,7 +2113,7 @@
             "BrowserCSRF": []
           }
         ],
-        "description": "Partial update; unspecified values stay unchanged. Weights must sum to 1; jira_review_top_k <= rerank_pool_k <= retrieval_top_k. Schedule intervals use minutes; zero disables that task. Changes apply to subsequent work."
+        "description": "Partial update; unspecified values stay unchanged. Weights must sum to 1; jira_review_top_k <= rerank_pool_k <= retrieval_top_k. History refresh uses minutes; new-ticket review uses seconds (minimum 30); zero disables either task. Changes apply to subsequent work."
       }
     },
     "/api/connections": {
@@ -1161,232 +2207,10 @@
         "description": "Partial update. Omit secrets to preserve them; an empty secret clears it. Named FalloutAssist API keys are managed through /api/falloutassist-api-keys. History/inflow JQL is saved here, not in runtime settings."
       }
     },
-    "/api/rovo-a2a": {
-      "get": {
-        "summary": "Rovo A2A Status",
-        "operationId": "rovo_a2a_status_api_rovo_a2a_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "401": {
-            "description": "Missing required key, or a supplied API key is invalid."
-          }
-        },
-        "tags": [
-          "Rovo Agent APIs"
-        ],
-        "security": [
-          {},
-          {
-            "FalloutAssistApiKey": []
-          }
-        ]
-      }
-    },
-    "/api/rovo-a2a/connect": {
-      "post": {
-        "summary": "Rovo A2A Connect",
-        "operationId": "rovo_a2a_connect_api_rovo_a2a_connect_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid configuration, issue key or operation input."
-          },
-          "401": {
-            "description": "Missing required key, or a supplied API key is invalid."
-          },
-          "403": {
-            "description": "Browser mutation is missing a valid session CSRF token."
-          }
-        },
-        "tags": [
-          "Rovo Agent APIs"
-        ],
-        "security": [
-          {
-            "BrowserCSRF": []
-          }
-        ],
-        "description": "Browser-bound OAuth. Start from the dashboard and complete consent in the same browser. The FalloutAssist service key does not replace Atlassian OAuth or organization approval."
-      }
-    },
-    "/api/rovo-a2a/callback": {
-      "get": {
-        "summary": "Rovo A2A Callback",
-        "operationId": "rovo_a2a_callback_api_rovo_a2a_callback_get",
-        "parameters": [
-          {
-            "name": "code",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "",
-              "title": "Code"
-            }
-          },
-          {
-            "name": "state",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "",
-              "title": "State"
-            }
-          },
-          {
-            "name": "error",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "",
-              "title": "Error"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing required key, or a supplied API key is invalid."
-          }
-        },
-        "tags": [
-          "Rovo Agent APIs"
-        ],
-        "security": [],
-        "description": "Atlassian browser redirect only. Requires the session that started sign-in; do not call this endpoint manually."
-      }
-    },
-    "/api/rovo-a2a/disconnect": {
-      "post": {
-        "summary": "Rovo A2A Disconnect",
-        "operationId": "rovo_a2a_disconnect_api_rovo_a2a_disconnect_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid configuration, issue key or operation input."
-          },
-          "401": {
-            "description": "Missing required key, or a supplied API key is invalid."
-          },
-          "403": {
-            "description": "Browser mutation is missing a valid session CSRF token."
-          }
-        },
-        "tags": [
-          "Rovo Agent APIs"
-        ],
-        "security": [
-          {
-            "FalloutAssistApiKey": []
-          },
-          {
-            "BrowserCSRF": []
-          }
-        ]
-      }
-    },
-    "/api/rovo-a2a/preview": {
-      "post": {
-        "summary": "Rovo A2A Preview",
-        "operationId": "rovo_a2a_preview_api_rovo_a2a_preview_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Body"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid configuration, issue key or operation input."
-          },
-          "401": {
-            "description": "Missing required key, or a supplied API key is invalid."
-          },
-          "403": {
-            "description": "Browser mutation is missing a valid session CSRF token."
-          }
-        },
-        "tags": [
-          "Rovo Agent APIs"
-        ],
-        "security": [
-          {
-            "FalloutAssistApiKey": []
-          },
-          {
-            "BrowserCSRF": []
-          }
-        ]
-      }
-    },
     "/api/knowledge/jobs": {
       "post": {
         "summary": "Submit a FalloutAssist agent job",
-        "description": "Returns immediately. The job supplies separate FalloutAssist/Rovo proposals with citations; it never executes fixes or posts comments. Queue capacity errors return 429 with Retry-After.",
+        "description": "Returns immediately. The job supplies one FalloutAssist proposal with local/MCP citations and routing details; it never executes fixes or posts comments. Queue capacity errors return 429 with Retry-After.",
         "operationId": "start_knowledge_job_api_knowledge_jobs_post",
         "requestBody": {
           "required": true,
@@ -1501,7 +2325,7 @@
             "FalloutAssistApiKey": []
           }
         ],
-        "description": "Poll every 2–5 seconds with a bounded client deadline. Partial results may be usable while Rovo is pending. Inspect each proposal's review_required and execution_guidance; ready never means approved for execution."
+        "description": "Poll every 2–5 seconds with a bounded client deadline. Inspect the FalloutAssist proposal's review_required and execution_guidance; ready never means approved for execution."
       }
     },
     "/api/semantic-cache/clear": {
@@ -1814,6 +2638,124 @@
         "description": "Synchronous: can take minutes. full=false refreshes incrementally; full=true rebuilds vectors and restores uploaded-document indexing. Uses saved history JQL; existing mass-prune safeguards apply. A concurrent ingest returns 200 with ok=false,busy=true. Does not post Jira comments."
       }
     },
+    "/api/chat": {
+      "post": {
+        "summary": "Chat Turn",
+        "description": "One read-only chat turn; returns the answer, every tool call made, and citations.",
+        "operationId": "chat_turn_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/ingest/reset": {
+      "post": {
+        "summary": "Ingest Reset",
+        "description": "Clear all ingested Jira history and rebuild it from the saved history JQL.",
+        "operationId": "ingest_reset_api_ingest_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
     "/api/ingestion/status": {
       "get": {
         "summary": "Get ingestion totals and latest-run changes",
@@ -1879,7 +2821,7 @@
             "BrowserCSRF": []
           }
         ],
-        "description": "May post Jira comments when saved publishing settings permit it and final evidence/review checks pass. Use /api/preview or knowledge jobs for read-only integration."
+        "description": "Queues FalloutAssist reviews using local history and optional MCP retrieval. When publishing is enabled, each completed review posts or updates its suggestion comment. Use previews or knowledge jobs for read-only integration."
       }
     },
     "/api/preview": {
@@ -1942,6 +2884,272 @@
           }
         ],
         "description": "Runs the configured retrieval graph and final evidence gate. Never posts a Jira comment."
+      }
+    },
+    "/api/progressive-reviews": {
+      "post": {
+        "summary": "Queue a FalloutAssist ticket review",
+        "operationId": "start_progressive_review_api_progressive_reviews_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FalloutAssistProgressiveRequest"
+              },
+              "example": {
+                "issue_key": "SAC-12345",
+                "publish": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted; poll the returned id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FalloutAssistProgressiveReview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Main APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ],
+        "description": "Runs the configured local/MCP retrieval graph in a durable background worker. Poll the returned id. By default this is read-only; publish=true requests posting once the evidence gate completes, subject to saved publishing settings."
+      },
+      "get": {
+        "summary": "Find a progressive review for an investigation",
+        "operationId": "find_progressive_review_api_progressive_reviews_get",
+        "parameters": [
+          {
+            "name": "issue_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Issue Key"
+            }
+          },
+          {
+            "name": "investigation_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Investigation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Main APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ],
+        "description": "Returns the background review associated with the ticket and saved investigation, or null when none exists."
+      }
+    },
+    "/api/agent-chat": {
+      "post": {
+        "summary": "Agent Chat",
+        "operationId": "agent_chat_api_agent_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/chat-model/check": {
+      "post": {
+        "summary": "Check Chat Model",
+        "operationId": "check_chat_model_api_chat_model_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid configuration, issue key or operation input."
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          },
+          "403": {
+            "description": "Browser mutation is missing a valid session CSRF token."
+          }
+        },
+        "tags": [
+          "Supporting APIs"
+        ],
+        "security": [
+          {
+            "FalloutAssistApiKey": []
+          },
+          {
+            "BrowserCSRF": []
+          }
+        ]
+      }
+    },
+    "/api/progressive-reviews/{job_id}": {
+      "get": {
+        "summary": "Poll a FalloutAssist ticket review",
+        "operationId": "get_progressive_review_api_progressive_reviews__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FalloutAssistProgressiveReview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing required key, or a supplied API key is invalid."
+          }
+        },
+        "tags": [
+          "Main APIs"
+        ],
+        "security": [
+          {},
+          {
+            "FalloutAssistApiKey": []
+          }
+        ],
+        "description": "Returns the review status and completed result, including source IDs, routing decisions and the human review requirement."
       }
     },
     "/api/rules": {
@@ -2304,6 +3512,12 @@
             "type": "string",
             "title": "Release",
             "default": ""
+          },
+          "metadata_json": {
+            "type": "string",
+            "title": "Metadata Json",
+            "description": "Optional SOP metadata JSON: type, status, version, tags, description, source_url and stale_after. Selected values override those fields in an OKF file; omitted values are preserved.",
+            "default": ""
           }
         },
         "type": "object",
@@ -2370,43 +3584,48 @@
         "properties": {
           "retrieval_top_k": {
             "type": "integer",
-            "default": 20,
-            "description": "Usable tickets requested from each retrieval source. Either can return fewer; MCP discovery is capped at 30 candidates."
+            "default": 40,
+            "description": "Cheap first-pass candidates per retrieval source, after outcome-only notes are set aside. Either source can return fewer; MCP discovery is capped at 30."
           },
           "rerank_pool_k": {
             "type": "integer",
-            "default": 20,
-            "description": "Bounded deduplicated comparison pool; must not exceed retrieval_top_k."
+            "default": 30,
+            "description": "Combined, deduplicated eligible pool after local/MCP rank fusion; half is reserved for local candidates. Must not exceed retrieval_top_k."
+          },
+          "rerank_shortlist_k": {
+            "type": "integer",
+            "default": 12,
+            "description": "Candidates whose relevance the AI scores; the rest keep deterministic order and stay unverified. Clamped to [jira_review_top_k, rerank_pool_k]."
           },
           "jira_review_top_k": {
             "type": "integer",
             "default": 5,
-            "description": "Final drafting sources; must not exceed rerank_pool_k."
+            "description": "Sources used for drafting and cited; one repeated procedure takes at most two. Must not exceed rerank_pool_k."
           },
           "rovo_retrieval_budget_seconds": {
             "type": "integer",
             "default": 8,
             "description": "Rovo retrieval budget seconds"
           },
+          "local_search_timeout_seconds": {
+            "type": "integer",
+            "default": 0,
+            "description": "0 (default) lets local search use the remaining investigation budget, as before; a positive value is a fixed limit. Measured p95 about 37 s for one review, slower under concurrent reviews."
+          },
           "local_retrieval_timeout_seconds": {
             "type": "integer",
             "default": 10,
-            "description": "Local retrieval timeout seconds"
+            "description": "Deprecated and ignored; accepted so older saved settings stay valid. Use local_search_timeout_seconds."
           },
           "routing_rerank_timeout_seconds": {
             "type": "integer",
-            "default": 10,
-            "description": "Routing rerank timeout seconds"
-          },
-          "rovo_agent_budget_seconds": {
-            "type": "integer",
-            "default": 30,
-            "description": "Rovo agent budget seconds"
+            "default": 25,
+            "description": "Stage limit for AI relevance scoring including at most one retry. A timeout keeps the ranked history, marked unverified."
           },
           "investigation_timeout_seconds": {
             "type": "integer",
-            "default": 90,
-            "description": "Investigation timeout seconds"
+            "default": 150,
+            "description": "Overall budget; must be at least local_search_timeout_seconds + rovo_retrieval_budget_seconds + routing_rerank_timeout_seconds (x2 when rovo_mcp_always_search is false) + 20 s."
           },
           "routing_min_sources": {
             "type": "integer",
@@ -2422,6 +3641,51 @@
             "type": "boolean",
             "default": true,
             "description": "Default true: local top K plus MCP top K, then one combined rerank. False restores local-first MCP fallback."
+          },
+          "synapt_mode": {
+            "type": "string",
+            "default": "fallback",
+            "description": "How Synapt is used (needs SYNAPT_* credentials): off; fallback (default) searches Synapt only when local + Rovo evidence is insufficient; always searches it alongside Rovo MCP; only skips local and Rovo and searches Synapt alone, running local search as a safety net when Synapt is unavailable or finds nothing. Synapt keys pass the same-failure check and are re-read from Jira."
+          },
+          "synapt_retrieval_budget_seconds": {
+            "type": "integer",
+            "default": 15,
+            "description": "Maximum wait for Synapt search plus Jira evidence fetch (1-60 seconds). A timeout keeps the other sources' evidence."
+          },
+          "related_ticket_lookup_enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Read-only Jira lookup of accessible open SAC tickets sharing exact MSISDN, account or order references. These records provide context, not resolution evidence."
+          },
+          "related_ticket_timeout_seconds": {
+            "type": "integer",
+            "default": 8,
+            "description": "Maximum wait for the live related-ticket lookup, which runs alongside historical retrieval."
+          },
+          "related_ticket_limit": {
+            "type": "integer",
+            "default": 5,
+            "description": "Maximum related tickets shown per group (open, history, cancelled). Bounded search results are not a complete population count."
+          },
+          "related_ticket_projects": {
+            "type": "string",
+            "default": "SAC",
+            "description": "Comma-separated Jira project keys searched for related work (default SAC). Broaden only deliberately."
+          },
+          "related_history_days": {
+            "type": "integer",
+            "default": 90,
+            "description": "Window of resolved/closed related tickets (days since update) shown as history; cancelled tickets are listed separately and never treated as repair evidence."
+          },
+          "related_comment_limit": {
+            "type": "integer",
+            "default": 3,
+            "description": "How many of the strongest related tickets (same order or MSISDN; never account-only) get their latest human comment read."
+          },
+          "related_identity_max_age_days": {
+            "type": "integer",
+            "default": 365,
+            "description": "An MSISDN or account match older than this is flagged: the number or account may now belong to a different customer or order."
           },
           "temperature": {
             "type": "number",
@@ -2466,42 +3730,77 @@
           "retrieval_weight": {
             "type": "number",
             "default": 0.25,
-            "description": "Retrieval weight"
+            "description": "Legacy compatibility setting; ordering uses the domain rank."
           },
           "llm_rerank_weight": {
             "type": "number",
             "default": 0.5,
-            "description": "Llm rerank weight"
+            "description": "Legacy compatibility setting; AI relevance participates in evidence checks."
           },
           "human_feedback_weight": {
             "type": "number",
             "default": 0.25,
-            "description": "Human feedback weight"
+            "description": "Legacy compatibility setting; feedback_rank_weight controls the bounded ranking adjustment."
           },
           "min_match_score": {
             "type": "number",
             "default": 0.7,
             "description": "Min match score"
           },
+          "error_weight": {
+            "type": "number",
+            "default": 0.65,
+            "description": "8010-compatible lexical balance when both failure fields exist: error weight; failed-step weight is the remainder. If only one field exists, it gets 100%."
+          },
+          "hybrid_weight": {
+            "type": "number",
+            "default": 0.1,
+            "description": "Maximum bounded BM25 keyword rank boost, matching the 8010 hybrid-ranking rule."
+          },
+          "feedback_rank_weight": {
+            "type": "number",
+            "default": 0.15,
+            "description": "Maximum bounded per-failure human-feedback ranking adjustment, using tanh(net votes / 2)."
+          },
+          "feedback_curate_min": {
+            "type": "integer",
+            "default": 3,
+            "description": "Per-failure net positive votes needed to pin a repeatedly confirmed workaround above the match threshold."
+          },
+          "order_match_weight": {
+            "type": "number",
+            "default": 0.05,
+            "description": "8010-compatible boost for an explicit matching Order Type; Order Reason uses 60% of this value."
+          },
+          "order_mismatch_penalty": {
+            "type": "number",
+            "default": 0.12,
+            "description": "8010-compatible penalty for an explicit conflicting Order Type; Order Reason uses 60% of this value."
+          },
           "publish_enabled": {
             "type": "boolean",
             "default": false,
-            "description": "Allows Jira posting during scans only when dry_run is false and evidence/review checks pass."
+            "description": "Allows explicitly requested Jira posting during dashboard reviews and scans only when dry_run is false and evidence/review checks pass."
           },
           "dry_run": {
             "type": "boolean",
             "default": true,
-            "description": "True saves scan previews without posting. Manual previews and knowledge jobs never post."
+            "description": "True prevents posting during progressive reviews and scans. Synchronous previews and knowledge jobs never post."
           },
           "ingest_interval_minutes": {
             "type": "integer",
             "default": 60,
             "description": "History refresh interval in minutes. Zero disables automatic ingestion."
           },
+          "scan_interval_seconds": {
+            "type": "integer",
+            "default": 30,
+            "description": "New-ticket scan interval in seconds. Zero disables automatic scans; enabled schedules require at least 30 seconds."
+          },
           "scan_interval_minutes": {
             "type": "integer",
             "default": 5,
-            "description": "New-ticket scan interval in minutes. Zero disables automatic scans."
+            "description": "Deprecated compatibility setting. New clients should use scan_interval_seconds."
           },
           "langfuse_enabled": {
             "type": "boolean",
@@ -2517,6 +3816,26 @@
             "type": "boolean",
             "default": false,
             "description": "Allow mass prune"
+          },
+          "fallout_report_enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fallout report enabled"
+          },
+          "fallout_report_suggestions_enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fallout report suggestions enabled"
+          },
+          "fallout_report_time": {
+            "type": "string",
+            "default": "02:00",
+            "description": "Fallout report time"
+          },
+          "fallout_report_timezone": {
+            "type": "string",
+            "default": "Asia/Kolkata",
+            "description": "Fallout report timezone"
           }
         },
         "description": "All runtime settings. PUT accepts a partial object. Weights must sum to 1 and drafting/pool K must fit retrieval K.",
@@ -2583,6 +3902,14 @@
             "format": "password",
             "description": "Secret: omit to preserve; empty string clears it."
           },
+          "SALESFORCE_AUTH_MODE": {
+            "type": "string",
+            "description": "Salesforce auth mode"
+          },
+          "SALESFORCE_CLI_ORG": {
+            "type": "string",
+            "description": "Salesforce cli org"
+          },
           "SALESFORCE_API_VERSION": {
             "type": "string",
             "description": "Salesforce api version"
@@ -2604,6 +3931,42 @@
           "AZURE_OPENAI_API_VERSION": {
             "type": "string",
             "description": "Azure openai api version"
+          },
+          "AZURE_RESPONSES_ENDPOINT": {
+            "type": "string",
+            "description": "Azure responses endpoint"
+          },
+          "AZURE_RESPONSES_API_KEY": {
+            "type": "string",
+            "writeOnly": true,
+            "format": "password",
+            "description": "Secret: omit to preserve; empty string clears it."
+          },
+          "AZURE_RESPONSES_DEPLOYMENT": {
+            "type": "string",
+            "description": "Azure responses deployment"
+          },
+          "AZURE_RESPONSES_REASONING_EFFORT": {
+            "type": "string",
+            "description": "Azure responses reasoning effort"
+          },
+          "CHAT_PROVIDER": {
+            "type": "string",
+            "description": "Chat provider"
+          },
+          "OPENAI_CHAT_MODEL": {
+            "type": "string",
+            "description": "Openai chat model"
+          },
+          "OPENAI_CHAT_REASONING_EFFORT": {
+            "type": "string",
+            "description": "Openai chat reasoning effort"
+          },
+          "OPENAI_API_KEY": {
+            "type": "string",
+            "writeOnly": true,
+            "format": "password",
+            "description": "Secret: omit to preserve; empty string clears it."
           },
           "EMBEDDING_MODEL": {
             "type": "string",
@@ -2676,15 +4039,6 @@
             "examples": [
               "SAC-12345"
             ]
-          },
-          "source_keys": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 5,
-            "default": [],
-            "description": "Optional historical keys for the separate Rovo proposal."
           }
         },
         "required": [
@@ -2768,7 +4122,6 @@
                     "type": "string",
                     "enum": [
                       "ready",
-                      "partial",
                       "failed"
                     ]
                   },
@@ -2789,6 +4142,687 @@
                               "medium",
                               "high"
                             ]
+                          },
+                          "procedure": {
+                            "type": "object",
+                            "properties": {
+                              "version": {
+                                "type": "string"
+                              },
+                              "validator": {
+                                "type": "string"
+                              },
+                              "validation_status": {
+                                "type": "string",
+                                "enum": [
+                                  "validated",
+                                  "declined",
+                                  "validation_failed",
+                                  "not_validated"
+                                ],
+                                "description": "not_validated: synthesis or validation did not run or finish (see failure); historical_evidence is shown instead of steps."
+                              },
+                              "failure": {
+                                "type": "string",
+                                "description": "timeout, unavailable, error, review_path or no_sources when not validated."
+                              },
+                              "summary": {
+                                "type": "string"
+                              },
+                              "known_facts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "value": {
+                                      "type": "string"
+                                    },
+                                    "role": {
+                                      "type": "string",
+                                      "const": "current_ticket_fact"
+                                    }
+                                  }
+                                }
+                              },
+                              "missing_context": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "context_conflicts": {
+                                "type": "array",
+                                "items": {}
+                              },
+                              "related": {
+                                "type": "object",
+                                "properties": {
+                                  "status": {
+                                    "type": "string"
+                                  },
+                                  "open": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "url": {
+                                          "type": "string"
+                                        },
+                                        "status": {
+                                          "type": "string"
+                                        },
+                                        "role": {
+                                          "type": "string",
+                                          "enum": [
+                                            "related_open_ticket",
+                                            "related_historical_ticket"
+                                          ]
+                                        },
+                                        "relationship": {
+                                          "type": "string",
+                                          "enum": [
+                                            "same_order",
+                                            "same_service",
+                                            "same_account"
+                                          ],
+                                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                                        },
+                                        "relationship_label": {
+                                          "type": "string"
+                                        },
+                                        "matched_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "differs_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "updated_at": {
+                                          "type": "string"
+                                        },
+                                        "linked_to_current": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "same_failed_step": {
+                                          "type": "boolean"
+                                        },
+                                        "may_be_stale": {
+                                          "type": "boolean"
+                                        },
+                                        "stale_reason": {
+                                          "type": "string"
+                                        },
+                                        "observation": {
+                                          "type": "object",
+                                          "properties": {
+                                            "comment_id": {
+                                              "type": "string"
+                                            },
+                                            "author": {
+                                              "type": "string"
+                                            },
+                                            "created_at": {
+                                              "type": "string"
+                                            },
+                                            "excerpt": {
+                                              "type": "string"
+                                            },
+                                            "may_be_superseded": {
+                                              "type": "boolean"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "history": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "url": {
+                                          "type": "string"
+                                        },
+                                        "status": {
+                                          "type": "string"
+                                        },
+                                        "role": {
+                                          "type": "string",
+                                          "enum": [
+                                            "related_open_ticket",
+                                            "related_historical_ticket"
+                                          ]
+                                        },
+                                        "relationship": {
+                                          "type": "string",
+                                          "enum": [
+                                            "same_order",
+                                            "same_service",
+                                            "same_account"
+                                          ],
+                                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                                        },
+                                        "relationship_label": {
+                                          "type": "string"
+                                        },
+                                        "matched_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "differs_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "updated_at": {
+                                          "type": "string"
+                                        },
+                                        "linked_to_current": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "same_failed_step": {
+                                          "type": "boolean"
+                                        },
+                                        "may_be_stale": {
+                                          "type": "boolean"
+                                        },
+                                        "stale_reason": {
+                                          "type": "string"
+                                        },
+                                        "observation": {
+                                          "type": "object",
+                                          "properties": {
+                                            "comment_id": {
+                                              "type": "string"
+                                            },
+                                            "author": {
+                                              "type": "string"
+                                            },
+                                            "created_at": {
+                                              "type": "string"
+                                            },
+                                            "excerpt": {
+                                              "type": "string"
+                                            },
+                                            "may_be_superseded": {
+                                              "type": "boolean"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "cancelled": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "url": {
+                                          "type": "string"
+                                        },
+                                        "status": {
+                                          "type": "string"
+                                        },
+                                        "role": {
+                                          "type": "string",
+                                          "enum": [
+                                            "related_open_ticket",
+                                            "related_historical_ticket"
+                                          ]
+                                        },
+                                        "relationship": {
+                                          "type": "string",
+                                          "enum": [
+                                            "same_order",
+                                            "same_service",
+                                            "same_account"
+                                          ],
+                                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                                        },
+                                        "relationship_label": {
+                                          "type": "string"
+                                        },
+                                        "matched_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "differs_on": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "updated_at": {
+                                          "type": "string"
+                                        },
+                                        "linked_to_current": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "same_failed_step": {
+                                          "type": "boolean"
+                                        },
+                                        "may_be_stale": {
+                                          "type": "boolean"
+                                        },
+                                        "stale_reason": {
+                                          "type": "string"
+                                        },
+                                        "observation": {
+                                          "type": "object",
+                                          "properties": {
+                                            "comment_id": {
+                                              "type": "string"
+                                            },
+                                            "author": {
+                                              "type": "string"
+                                            },
+                                            "created_at": {
+                                              "type": "string"
+                                            },
+                                            "excerpt": {
+                                              "type": "string"
+                                            },
+                                            "may_be_superseded": {
+                                              "type": "boolean"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "report": {
+                                    "type": "object",
+                                    "description": "Scope, checked counts, truncation, retrieval time and errors. No match means no accessible match in this scope."
+                                  }
+                                },
+                                "description": "Other work on the same order/service/account. Context only; never a supporting source."
+                              },
+                              "relevant_history": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "source_id": {
+                                      "type": "string"
+                                    },
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "role": {
+                                      "type": "string",
+                                      "enum": [
+                                        "historical_corrective_action",
+                                        "applicable_sop",
+                                        "reported_outcome"
+                                      ]
+                                    },
+                                    "origins": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "failure_relation": {
+                                      "type": "string"
+                                    },
+                                    "evidence_class": {
+                                      "type": "string"
+                                    },
+                                    "independent": {
+                                      "type": "boolean"
+                                    },
+                                    "resolution_at": {
+                                      "type": "string"
+                                    },
+                                    "comment_id": {
+                                      "type": "string"
+                                    },
+                                    "excerpt": {
+                                      "type": "string"
+                                    },
+                                    "cited": {
+                                      "type": "boolean"
+                                    }
+                                  }
+                                }
+                              },
+                              "applicability": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "prerequisites": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "procedure_options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "applies_when": {
+                                      "type": "string"
+                                    },
+                                    "steps": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "order": {
+                                            "type": "integer"
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "action",
+                                              "verification"
+                                            ]
+                                          },
+                                          "instruction": {
+                                            "type": "string",
+                                            "description": "Imperative instruction rewritten from the cited evidence; validated, never executed."
+                                          },
+                                          "condition": {
+                                            "type": "string",
+                                            "description": "Only perform the step when this source-recorded condition holds."
+                                          },
+                                          "source_refs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "source_id": {
+                                                  "type": "string"
+                                                },
+                                                "excerpt": {
+                                                  "type": "string",
+                                                  "description": "Exact text from the cited source that supports this step."
+                                                }
+                                              }
+                                            }
+                                          },
+                                          "risks": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "kind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "destructive",
+                                                    "destructive_step",
+                                                    "workflow_bypass"
+                                                  ],
+                                                  "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                                                },
+                                                "text": {
+                                                  "type": "string"
+                                                }
+                                              }
+                                            }
+                                          },
+                                          "validation": {
+                                            "type": "string",
+                                            "enum": [
+                                              "supported",
+                                              "rejected"
+                                            ]
+                                          },
+                                          "issues": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "source_ids": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "prerequisites": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "origins": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "validation": {
+                                      "type": "string"
+                                    },
+                                    "issues": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "verification": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "order": {
+                                      "type": "integer"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "action",
+                                        "verification"
+                                      ]
+                                    },
+                                    "instruction": {
+                                      "type": "string",
+                                      "description": "Imperative instruction rewritten from the cited evidence; validated, never executed."
+                                    },
+                                    "condition": {
+                                      "type": "string",
+                                      "description": "Only perform the step when this source-recorded condition holds."
+                                    },
+                                    "source_refs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "source_id": {
+                                            "type": "string"
+                                          },
+                                          "excerpt": {
+                                            "type": "string",
+                                            "description": "Exact text from the cited source that supports this step."
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "risks": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "destructive",
+                                              "destructive_step",
+                                              "workflow_bypass"
+                                            ],
+                                            "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "validation": {
+                                      "type": "string",
+                                      "enum": [
+                                        "supported",
+                                        "rejected"
+                                      ]
+                                    },
+                                    "issues": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "clarifications": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Questions a person must answer before choosing or acting."
+                              },
+                              "gaps": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "What the sources do not document; never filled in by the model."
+                              },
+                              "warnings": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "risks": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "destructive",
+                                        "destructive_step",
+                                        "workflow_bypass"
+                                      ],
+                                      "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              },
+                              "rejected_options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "issues": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "historical_evidence": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {}
+                                },
+                                "description": "Labelled past observations when no procedure was validated; never instructions."
+                              },
+                              "review_required": {
+                                "type": "boolean"
+                              },
+                              "excluded_sources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {}
+                                }
+                              },
+                              "sources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {}
+                                }
+                              },
+                              "latency_ms": {
+                                "type": "object"
+                              },
+                              "decline_reason": {
+                                "type": "string"
+                              }
+                            },
+                            "description": "Structured suggested procedure. The Jira comment and dashboard render this same object. It supplies knowledge only: nothing here executes a remedy."
                           },
                           "review_required": {
                             "type": "boolean",
@@ -2842,6 +4876,197 @@
                               }
                             }
                           },
+                          "assessment": {
+                            "type": "object",
+                            "properties": {
+                              "outcome": {
+                                "type": "string",
+                                "enum": [
+                                  "supported_suggestion",
+                                  "conditional_suggestion",
+                                  "no_matches",
+                                  "weak_or_incompatible_evidence",
+                                  "validation_incomplete",
+                                  "dependency_unavailable",
+                                  "drafting_failed"
+                                ],
+                                "description": "validation_incomplete and dependency_unavailable are technical failures, never evidence that no workaround exists."
+                              },
+                              "headline": {
+                                "type": "string"
+                              },
+                              "retrieval_similarity": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "Failed-step/error text similarity of the top source. Not a probability of success."
+                              },
+                              "evidence_strength": {
+                                "type": "object",
+                                "properties": {
+                                  "tier": {
+                                    "type": "string"
+                                  },
+                                  "evidence_class": {
+                                    "type": "string",
+                                    "description": "actionable, conditional_action, human_adopted, outcome_only, generated or insufficient"
+                                  },
+                                  "confidence_label": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              "applicability": {
+                                "type": "string",
+                                "enum": [
+                                  "applicable",
+                                  "conditional",
+                                  "incompatible",
+                                  "unknown"
+                                ]
+                              },
+                              "conditions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Checks recorded by the cited source's diagnosis, e.g. confirm the order is incorrect."
+                              },
+                              "missing_context": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "validation": {
+                                "type": "object",
+                                "properties": {
+                                  "relevance": {
+                                    "type": "string"
+                                  },
+                                  "draft_support": {
+                                    "type": "string"
+                                  },
+                                  "searches": {
+                                    "type": "object"
+                                  }
+                                }
+                              },
+                              "human_review_required": {
+                                "type": "boolean"
+                              },
+                              "review_reasons": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "procedure_agreement": {
+                                "type": "string",
+                                "description": "equivalent, compatible_extra_detail, alternatives, contradictory or insufficient"
+                              },
+                              "procedure_options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "source_keys": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "reference_source": {
+                                      "type": "string"
+                                    },
+                                    "first_action": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              },
+                              "sources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "url": {
+                                      "type": "string"
+                                    },
+                                    "resolution_comment_id": {
+                                      "type": "string"
+                                    },
+                                    "attribution": {
+                                      "type": "string"
+                                    },
+                                    "resolution_at": {
+                                      "type": "string"
+                                    },
+                                    "evidence_class": {
+                                      "type": "string"
+                                    },
+                                    "conditions": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "error_comment_id": {
+                                      "type": "string"
+                                    },
+                                    "origins": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "observed_context": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {}
+                                },
+                                "description": "Outcome-only or generated notes kept as context; never used as a fix."
+                              },
+                              "route": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "stage": {
+                                      "type": "string"
+                                    },
+                                    "status": {
+                                      "type": "string"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    },
+                                    "elapsed_ms": {
+                                      "type": "integer"
+                                    },
+                                    "candidate_count": {
+                                      "type": "integer"
+                                    },
+                                    "requested_top_k": {
+                                      "type": "integer"
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "description": "Retrieval similarity, evidence strength, applicability, validation and review requirement, kept separate."
+                          },
                           "source_keys": {
                             "type": "array",
                             "items": {
@@ -2863,6 +5088,42 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string"
+                                  }
+                                },
+                                "error_source": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "field_id": {
+                                      "type": "string"
+                                    },
+                                    "comment_id": {
+                                      "type": "string"
+                                    },
+                                    "observed_at": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "knowledge_format": {
+                                  "type": "string"
+                                },
+                                "document_type": {
+                                  "type": "string"
+                                },
+                                "document_version": {
+                                  "type": "string"
+                                },
+                                "lifecycle_status": {
+                                  "type": "string"
+                                },
+                                "provenance": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {}
                                   }
                                 }
                               }
@@ -2892,60 +5153,6 @@
                                   "type": "integer"
                                 }
                               }
-                            }
-                          }
-                        }
-                      },
-                      "rovo_a2a": {
-                        "type": "object",
-                        "properties": {
-                          "status": {
-                            "type": "string"
-                          },
-                          "suggestion": {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "review_required": {
-                                "type": "boolean"
-                              },
-                              "task_id": {
-                                "type": "string"
-                              },
-                              "engine": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "sources": {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "key": {
-                                  "type": "string"
-                                },
-                                "url": {
-                                  "type": "string"
-                                },
-                                "origins": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          },
-                          "retrieval": {
-                            "type": "object"
-                          },
-                          "knowledge_evidence": {
-                            "type": "array",
-                            "items": {
-                              "type": "object"
                             }
                           }
                         }
@@ -3000,11 +5207,910 @@
           "issue_key"
         ]
       },
+      "FalloutAssistProgressiveRequest": {
+        "type": "object",
+        "properties": {
+          "issue_key": {
+            "type": "string"
+          },
+          "publish": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, publish the FalloutAssist result when the review finishes. Saved publishing settings must also allow posting."
+          }
+        },
+        "required": [
+          "issue_key"
+        ]
+      },
       "FalloutAssistPreview": {
         "type": "object",
         "properties": {
           "issue_key": {
             "type": "string"
+          },
+          "assessment": {
+            "type": "object",
+            "properties": {
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "supported_suggestion",
+                  "conditional_suggestion",
+                  "no_matches",
+                  "weak_or_incompatible_evidence",
+                  "validation_incomplete",
+                  "dependency_unavailable",
+                  "drafting_failed"
+                ],
+                "description": "validation_incomplete and dependency_unavailable are technical failures, never evidence that no workaround exists."
+              },
+              "headline": {
+                "type": "string"
+              },
+              "retrieval_similarity": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Failed-step/error text similarity of the top source. Not a probability of success."
+              },
+              "evidence_strength": {
+                "type": "object",
+                "properties": {
+                  "tier": {
+                    "type": "string"
+                  },
+                  "evidence_class": {
+                    "type": "string",
+                    "description": "actionable, conditional_action, human_adopted, outcome_only, generated or insufficient"
+                  },
+                  "confidence_label": {
+                    "type": "string"
+                  }
+                }
+              },
+              "applicability": {
+                "type": "string",
+                "enum": [
+                  "applicable",
+                  "conditional",
+                  "incompatible",
+                  "unknown"
+                ]
+              },
+              "conditions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Checks recorded by the cited source's diagnosis, e.g. confirm the order is incorrect."
+              },
+              "missing_context": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "validation": {
+                "type": "object",
+                "properties": {
+                  "relevance": {
+                    "type": "string"
+                  },
+                  "draft_support": {
+                    "type": "string"
+                  },
+                  "searches": {
+                    "type": "object"
+                  }
+                }
+              },
+              "human_review_required": {
+                "type": "boolean"
+              },
+              "review_reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "procedure_agreement": {
+                "type": "string",
+                "description": "equivalent, compatible_extra_detail, alternatives, contradictory or insufficient"
+              },
+              "procedure_options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "source_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reference_source": {
+                      "type": "string"
+                    },
+                    "first_action": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "resolution_comment_id": {
+                      "type": "string"
+                    },
+                    "attribution": {
+                      "type": "string"
+                    },
+                    "resolution_at": {
+                      "type": "string"
+                    },
+                    "evidence_class": {
+                      "type": "string"
+                    },
+                    "conditions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "error_comment_id": {
+                      "type": "string"
+                    },
+                    "origins": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "observed_context": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {}
+                },
+                "description": "Outcome-only or generated notes kept as context; never used as a fix."
+              },
+              "route": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "stage": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "elapsed_ms": {
+                      "type": "integer"
+                    },
+                    "candidate_count": {
+                      "type": "integer"
+                    },
+                    "requested_top_k": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Retrieval similarity, evidence strength, applicability, validation and review requirement, kept separate."
+          },
+          "procedure": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "validator": {
+                "type": "string"
+              },
+              "validation_status": {
+                "type": "string",
+                "enum": [
+                  "validated",
+                  "declined",
+                  "validation_failed",
+                  "not_validated"
+                ],
+                "description": "not_validated: synthesis or validation did not run or finish (see failure); historical_evidence is shown instead of steps."
+              },
+              "failure": {
+                "type": "string",
+                "description": "timeout, unavailable, error, review_path or no_sources when not validated."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "known_facts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "const": "current_ticket_fact"
+                    }
+                  }
+                }
+              },
+              "missing_context": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "context_conflicts": {
+                "type": "array",
+                "items": {}
+              },
+              "related": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  },
+                  "open": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "related_open_ticket",
+                            "related_historical_ticket"
+                          ]
+                        },
+                        "relationship": {
+                          "type": "string",
+                          "enum": [
+                            "same_order",
+                            "same_service",
+                            "same_account"
+                          ],
+                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                        },
+                        "relationship_label": {
+                          "type": "string"
+                        },
+                        "matched_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "differs_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        },
+                        "linked_to_current": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "same_failed_step": {
+                          "type": "boolean"
+                        },
+                        "may_be_stale": {
+                          "type": "boolean"
+                        },
+                        "stale_reason": {
+                          "type": "string"
+                        },
+                        "observation": {
+                          "type": "object",
+                          "properties": {
+                            "comment_id": {
+                              "type": "string"
+                            },
+                            "author": {
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "type": "string"
+                            },
+                            "excerpt": {
+                              "type": "string"
+                            },
+                            "may_be_superseded": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "related_open_ticket",
+                            "related_historical_ticket"
+                          ]
+                        },
+                        "relationship": {
+                          "type": "string",
+                          "enum": [
+                            "same_order",
+                            "same_service",
+                            "same_account"
+                          ],
+                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                        },
+                        "relationship_label": {
+                          "type": "string"
+                        },
+                        "matched_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "differs_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        },
+                        "linked_to_current": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "same_failed_step": {
+                          "type": "boolean"
+                        },
+                        "may_be_stale": {
+                          "type": "boolean"
+                        },
+                        "stale_reason": {
+                          "type": "string"
+                        },
+                        "observation": {
+                          "type": "object",
+                          "properties": {
+                            "comment_id": {
+                              "type": "string"
+                            },
+                            "author": {
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "type": "string"
+                            },
+                            "excerpt": {
+                              "type": "string"
+                            },
+                            "may_be_superseded": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "cancelled": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "related_open_ticket",
+                            "related_historical_ticket"
+                          ]
+                        },
+                        "relationship": {
+                          "type": "string",
+                          "enum": [
+                            "same_order",
+                            "same_service",
+                            "same_account"
+                          ],
+                          "description": "Order references are strongest; an MSISDN identifies a service, which can be reassigned; an account can hold unrelated orders."
+                        },
+                        "relationship_label": {
+                          "type": "string"
+                        },
+                        "matched_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "differs_on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        },
+                        "linked_to_current": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "same_failed_step": {
+                          "type": "boolean"
+                        },
+                        "may_be_stale": {
+                          "type": "boolean"
+                        },
+                        "stale_reason": {
+                          "type": "string"
+                        },
+                        "observation": {
+                          "type": "object",
+                          "properties": {
+                            "comment_id": {
+                              "type": "string"
+                            },
+                            "author": {
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "type": "string"
+                            },
+                            "excerpt": {
+                              "type": "string"
+                            },
+                            "may_be_superseded": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "report": {
+                    "type": "object",
+                    "description": "Scope, checked counts, truncation, retrieval time and errors. No match means no accessible match in this scope."
+                  }
+                },
+                "description": "Other work on the same order/service/account. Context only; never a supporting source."
+              },
+              "relevant_history": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source_id": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "historical_corrective_action",
+                        "applicable_sop",
+                        "reported_outcome"
+                      ]
+                    },
+                    "origins": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "failure_relation": {
+                      "type": "string"
+                    },
+                    "evidence_class": {
+                      "type": "string"
+                    },
+                    "independent": {
+                      "type": "boolean"
+                    },
+                    "resolution_at": {
+                      "type": "string"
+                    },
+                    "comment_id": {
+                      "type": "string"
+                    },
+                    "excerpt": {
+                      "type": "string"
+                    },
+                    "cited": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "applicability": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "prerequisites": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "procedure_options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "applies_when": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "order": {
+                            "type": "integer"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "action",
+                              "verification"
+                            ]
+                          },
+                          "instruction": {
+                            "type": "string",
+                            "description": "Imperative instruction rewritten from the cited evidence; validated, never executed."
+                          },
+                          "condition": {
+                            "type": "string",
+                            "description": "Only perform the step when this source-recorded condition holds."
+                          },
+                          "source_refs": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "source_id": {
+                                  "type": "string"
+                                },
+                                "excerpt": {
+                                  "type": "string",
+                                  "description": "Exact text from the cited source that supports this step."
+                                }
+                              }
+                            }
+                          },
+                          "risks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "destructive",
+                                    "destructive_step",
+                                    "workflow_bypass"
+                                  ],
+                                  "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          },
+                          "validation": {
+                            "type": "string",
+                            "enum": [
+                              "supported",
+                              "rejected"
+                            ]
+                          },
+                          "issues": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "prerequisites": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "origins": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "validation": {
+                      "type": "string"
+                    },
+                    "issues": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "verification": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "order": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "action",
+                        "verification"
+                      ]
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "description": "Imperative instruction rewritten from the cited evidence; validated, never executed."
+                    },
+                    "condition": {
+                      "type": "string",
+                      "description": "Only perform the step when this source-recorded condition holds."
+                    },
+                    "source_refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source_id": {
+                            "type": "string"
+                          },
+                          "excerpt": {
+                            "type": "string",
+                            "description": "Exact text from the cited source that supports this step."
+                          }
+                        }
+                      }
+                    },
+                    "risks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "destructive",
+                              "destructive_step",
+                              "workflow_bypass"
+                            ],
+                            "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "validation": {
+                      "type": "string",
+                      "enum": [
+                        "supported",
+                        "rejected"
+                      ]
+                    },
+                    "issues": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "clarifications": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Questions a person must answer before choosing or acting."
+              },
+              "gaps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the sources do not document; never filled in by the model."
+              },
+              "warnings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "destructive",
+                        "destructive_step",
+                        "workflow_bypass"
+                      ],
+                      "description": "By meaning: the action itself destroys, it re-runs a step that does, or it completes a step without running it."
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "rejected_options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "issues": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "historical_evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {}
+                },
+                "description": "Labelled past observations when no procedure was validated; never instructions."
+              },
+              "review_required": {
+                "type": "boolean"
+              },
+              "excluded_sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              "latency_ms": {
+                "type": "object"
+              },
+              "decline_reason": {
+                "type": "string"
+              }
+            },
+            "description": "Structured suggested procedure. The Jira comment and dashboard render this same object. It supplies knowledge only: nothing here executes a remedy."
+          },
+          "latency_ms": {
+            "type": "object",
+            "description": "Milliseconds by retrieval stage, related-ticket lookup, synthesis and validation."
+          },
+          "related_open_tickets": {
+            "type": "object",
+            "description": "Exact-reference lookup: open tickets (tickets), resolved history and cancelled tickets in the configured window and project scope, with match strength, attributed observations and errors; never treated as corrective procedures."
+          },
+          "context_summary": {
+            "type": "object"
           },
           "tier": {
             "type": "string",
@@ -3051,6 +6157,42 @@
                   "type": "array",
                   "items": {
                     "type": "string"
+                  }
+                },
+                "error_source": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "field_id": {
+                      "type": "string"
+                    },
+                    "comment_id": {
+                      "type": "string"
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "knowledge_format": {
+                  "type": "string"
+                },
+                "document_type": {
+                  "type": "string"
+                },
+                "document_version": {
+                  "type": "string"
+                },
+                "lifecycle_status": {
+                  "type": "string"
+                },
+                "provenance": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {}
                   }
                 }
               }
@@ -3197,6 +6339,49 @@
         "properties": {
           "running": {
             "type": "boolean"
+          },
+          "state": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "running",
+                  "waiting_for_lease",
+                  "stale_recoverable",
+                  "failed",
+                  "completed"
+                ]
+              },
+              "lease": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string"
+                  },
+                  "acquired_at": {
+                    "type": "string"
+                  },
+                  "renewed_at": {
+                    "type": "string"
+                  },
+                  "last_progress_at": {
+                    "type": "string"
+                  },
+                  "expires_at": {
+                    "type": "string"
+                  }
+                }
+              },
+              "last_run": {
+                "type": "object"
+              }
+            },
+            "description": "A lease is renewed every minute while a run makes progress and expires 5 minutes after the last renewal; a stalled run becomes recoverable."
           },
           "totals": {
             "type": "object",
@@ -3387,6 +6572,39 @@
             "type": "boolean"
           }
         }
+      },
+      "FalloutAssistProgressiveReview": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "review_status": {
+            "type": "string"
+          },
+          "comment_status": {
+            "type": "string"
+          },
+          "publish_requested": {
+            "type": "boolean"
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -3418,11 +6636,11 @@
     },
     {
       "name": "Documents and SOP APIs",
-      "description": "Upload, inspect, index or remove SOP/reference documents."
+      "description": "SOP uploads convert to OKF Markdown, maintain procedures/index.md and log.md, and index eligible content. Inspect originals, download Markdown/navigation, retry indexing or remove documents."
     },
     {
-      "name": "Rovo Agent APIs",
-      "description": "Rovo A2A connection status, browser OAuth and separate resolution previews."
+      "name": "Operations APIs",
+      "description": "Read-only monitoring: investigation volume and tiers, source health and latency from retrieval_route events, derived alerts, traces, feedback trends and retrieval evaluation reports."
     },
     {
       "name": "Supporting APIs",

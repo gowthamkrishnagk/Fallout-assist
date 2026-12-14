@@ -58,4 +58,10 @@ def merge(local: list[dict], remote: dict, top_k: int) -> list[dict]:
         row["rank_score"] = row["retrieval_score"]
         if key in ranks[0]:
             row["local_rank"] = ranks[0][key]
-    return sorted(by_key.values(), key=lambda row: row["retrieval_score"], reverse=True)[:top_k]
+    # RRF only combines ranks; it says nothing about correctness. Reserve half the pool
+    # for the best local candidates so a long MCP list cannot push them all out.
+    ordered = sorted(by_key.values(), key=lambda row: row["retrieval_score"], reverse=True)
+    reserved = set([row["key"] for row in local if row["key"] in by_key][:top_k // 2])
+    chosen = [row for row in ordered if row["key"] in reserved]
+    chosen += [row for row in ordered if row["key"] not in reserved][:max(0, top_k - len(chosen))]
+    return sorted(chosen, key=lambda row: row["retrieval_score"], reverse=True)

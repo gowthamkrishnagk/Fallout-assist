@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from falloutassist_next import rovo, rovo_a2a, rovo_history
+from falloutassist_next import rovo
 
 
 class RovoMCPErrorTests(unittest.TestCase):
@@ -17,9 +17,9 @@ class RovoMCPErrorTests(unittest.TestCase):
 
     def test_rejected_credentials_reach_preview_as_safe_401_diagnostic(self):
         failing_search = AsyncMock(side_effect=self.http_error(401))
-        with patch.object(rovo_history, "_search", failing_search):
-            with self.assertRaises(rovo_a2a.A2AError) as raised:
-                rovo_a2a._historical_keys({"key": "SAC-1", "query_text": "failure"}, [])
+        with patch.object(rovo, "_semantic_issue_keys", failing_search):
+            with self.assertRaises(rovo.RovoMCPError) as raised:
+                rovo.semantic_issue_keys("failure", 5)
         message = str(raised.exception)
         self.assertIn("HTTP 401", message)
         self.assertIn("MCP V2 API token", message)

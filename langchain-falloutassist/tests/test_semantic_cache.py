@@ -57,6 +57,31 @@ class CacheTestCase(unittest.TestCase):
             return db.execute("SELECT COUNT(*) AS n FROM semantic_cache").fetchone()["n"]
 
 
+class RerankKeyTests(CacheTestCase):
+    TWO = CANDIDATES + [{**CANDIDATES[0], "key": "SAC-124"}]
+    BOTH = {"candidates": [RESPONSE["candidates"][0], {**RESPONSE["candidates"][0], "source_key": "SAC-124"}]}
+
+    def test_missing_key_is_retried_and_the_complete_answer_is_cached(self):
+        self.invoke.side_effect = [RESPONSE, self.BOTH]
+        (scores, _), info = self.rank(candidates=self.TWO)
+        self.assertEqual(set(scores), {"SAC-123", "SAC-124"})
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertNotIn("partial_scores", info)
+        self.assertEqual(self.count(), 1)
+
+    def test_repeated_omission_keeps_valid_scores_without_caching(self):
+        self.invoke.side_effect = [RESPONSE, {"candidates": RESPONSE["candidates"] * 2}]
+        (scores, _), info = self.rank(candidates=self.TWO)
+        self.assertEqual(set(scores), {"SAC-123"})
+        self.assertEqual(info["partial_scores"], ["SAC-124"])
+        self.assertEqual(self.count(), 0)
+
+    def test_answer_with_no_supplied_key_still_fails(self):
+        self.invoke.return_value = {"candidates": [{**RESPONSE["candidates"][0], "source_key": "SAC-999"}]}
+        with self.assertRaises(ValueError):
+            self.rank()
+
+
 class SemanticCacheTests(CacheTestCase):
     def test_exact_hit_survives_reinitialization_without_embedding_or_model_call(self):
         first, info = self.rank()
@@ -182,7 +207,7 @@ class SemanticCacheTests(CacheTestCase):
             self.assertEqual(info["write_error"], "RuntimeError")
         self.assertEqual(self.count(), 0)
 
-    def test_cache_hit_recomputes_feedback_composite_and_records_metadata(self):
+    def test_cache_hit_recomputes_feedback_domain_rank_and_records_metadata(self):
         from falloutassist_next import workflow
         state = {"candidates": copy.deepcopy(CANDIDATES), "history": {"query_step": "Activate Account",
                  "query_error": "5062 | Invalid plan status"}, "settings": self.settings,
@@ -194,16 +219,19 @@ class SemanticCacheTests(CacheTestCase):
         feedback.assert_called_once()
         self.assertEqual(self.invoke.call_count, 1)
         self.assertEqual(second["rerank"][0]["llm_cache"]["status"], "exact_hit")
-        self.assertGreater(second["rerank"][0]["composite_score"], first["rerank"][0]["composite_score"])
+        self.assertGreater(second["rerank"][0]["rank_score"], first["rerank"][0]["rank_score"])
+        self.assertGreater(second["rerank"][0]["feedback_adj"], 0)
+        self.assertEqual(second["rerank"][0]["composite_score"], first["rerank"][0]["composite_score"])
 
-    def test_clear_endpoint_is_open_but_requires_csrf(self):
+    def test_clear_endpoint_needs_sign_in_and_csrf(self):
         with patch.dict(os.environ, {"SESSION_SECRET": "isolated-test-session-key"}):
             from fastapi.testclient import TestClient
             from falloutassist_next import web
         try:
             with TestClient(web.app) as client:
-                self.assertEqual(client.post("/api/semantic-cache/clear").status_code, 403)
+                self.assertEqual(client.post("/api/semantic-cache/clear").status_code, 401)
                 web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+                web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
                 self.rank()
                 self.assertEqual(client.post("/api/semantic-cache/clear").status_code, 403)
                 self.assertEqual(self.count(), 1)

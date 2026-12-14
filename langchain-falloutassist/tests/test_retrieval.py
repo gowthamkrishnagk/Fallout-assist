@@ -38,23 +38,53 @@ class EmbeddingTests(unittest.TestCase):
         self.assertIn("TAIL_FIX", pieces[-1])
         self.assertTrue(any("ProductID=old-plan" in piece for piece in pieces))
 
+    def staged_store(self, store):
+        """Mock store whose generation lookup returns what was written (completeness check)."""
+        store.return_value.embeddings.embed_documents.side_effect = lambda texts: [[0.0]] * len(texts)
+        written = lambda: [i for call in store.return_value._collection.upsert.call_args_list for i in call.kwargs["ids"]]
+        store.return_value.get.side_effect = lambda where=None, include=None: {
+            "ids": written() if "$and" in (where or {}) else [], "metadatas": []}
+
     def test_upsert_preserves_sources_and_embeds_resolution_tail(self):
         item = {"source_key": "DEMO-1", "source_type": "ticket", "step": "Cancel addon",
                 "error": "14047 | Invalid plan", "summary": "Cancellation failed",
                 "body": "Check the account and its plan. " * 40 + "TAIL_FIX"}
-        with patch.object(history, "_embedding_window", return_value=self.window), \
-                patch.object(history, "_store") as store:
+        with patch.object(history, "_embedding_window", return_value=self.window),                 patch.object(history, "_store") as store,                 patch.object(history.storage, "activate_vector_generation", return_value="") as activate,                 patch.object(history.storage, "retired_generations", return_value=set()),                 patch.object(history.storage, "forget_retired_generations"):
+            self.staged_store(store)
             history.HistoryIndex().upsert_many([item])
-        vectors = [doc for call in store.return_value.add_documents.call_args_list for doc in call.args[0]]
-        self.assertTrue(all(doc.metadata["source_key"] == "DEMO-1" for doc in vectors))
-        self.assertTrue(all(self.window.count(doc.page_content) <= 128 for doc in vectors))
-        self.assertTrue(any("TAIL_FIX" in doc.page_content for doc in vectors))
-        store.return_value.delete.assert_called_once_with(where={"source_key": {"$in": ["DEMO-1"]}})
+        writes = store.return_value._collection.upsert.call_args_list
+        texts = [text for call in writes for text in call.kwargs["documents"]]
+        metadata = [meta for call in writes for meta in call.kwargs["metadatas"]]
+        self.assertTrue(all(meta["source_key"] == "DEMO-1" for meta in metadata))
+        self.assertTrue(all(self.window.count(text) <= 128 for text in texts))
+        self.assertTrue(any("TAIL_FIX" in text for text in texts))
+        self.assertEqual({meta["vector_leg"] for meta in metadata},
+                         {"step", "error", "failure", "resolution"})
+        self.assertEqual(len({meta["generation"] for meta in metadata}), 1)
+        activate.assert_called_once_with("DEMO-1", metadata[0]["generation"])
 
-    def test_delete_removes_every_vector_for_a_source(self):
-        with patch.object(history, "_store") as store:
+    def test_lost_lease_after_slow_embedding_prevents_activation(self):
+        item = {"source_key": "DEMO-1", "source_type": "ticket", "step": "Cancel addon",
+                "error": "14047 | Invalid plan", "body": "Update the plan status and retry the step."}
+        calls = []
+        def guard():
+            calls.append(1)
+            if len(calls) > 1:  # Ownership lapses while the batch was being embedded.
+                raise RuntimeError("lease lost")
+        with patch.object(history, "_embedding_window", return_value=self.window),                 patch.object(history, "_store") as store,                 patch.object(history.storage, "activate_vector_generation") as activate:
+            self.staged_store(store)
+            with self.assertRaises(RuntimeError):
+                history.HistoryIndex().upsert_many([item], guard=guard)
+        # Staged vectors may be written, but they never become searchable and nothing is deleted.
+        activate.assert_not_called()
+        store.return_value.delete.assert_not_called()
+
+    def test_delete_deactivates_then_removes_every_vector_for_a_source(self):
+        with patch.object(history, "_store") as store,                 patch.object(history.storage, "activate_vector_generation", return_value="") as activate,                 patch.object(history.storage, "retired_generations", return_value=set()),                 patch.object(history.storage, "forget_retired_generations"):
+            store.return_value.get.return_value = {"ids": ["DEMO-1::a", "DEMO-1::b"], "metadatas": [{}, {}]}
             history.HistoryIndex().delete_many(["DEMO-1"])
-        store.return_value.delete.assert_called_once_with(where={"source_key": {"$in": ["DEMO-1"]}})
+        activate.assert_called_once_with("DEMO-1", history.storage.NO_GENERATION)
+        store.return_value.delete.assert_called_once_with(ids=["DEMO-1::a", "DEMO-1::b"])
 
 
 class StoredRetrievalTests(unittest.TestCase):
@@ -108,6 +138,18 @@ class StoredRetrievalTests(unittest.TestCase):
                 (Document(page_content="", metadata={"source_key": "DEMO-1"}), .01)]
             result = history.HistoryIndex().search("Step: Cancel addon\nError: 14047", 5, .7, set())
         self.assertEqual(result["candidates"], [])
+
+    def test_versioned_index_uses_separate_step_and_error_queries(self):
+        self.add_source("DEMO-1")
+        storage.set_state("embedding_index_version", history.EMBEDDING_INDEX_VERSION)
+        with patch.object(history, "_store") as store, patch.object(history, "_embedding_window"):
+            store.return_value.similarity_search_with_score.side_effect = [
+                [(Document(page_content="", metadata={"source_key": "DEMO-1", "vector_leg": "step"}), .1)],
+                [(Document(page_content="", metadata={"source_key": "DEMO-1", "vector_leg": "error"}), .2)]]
+            result = history.HistoryIndex().search("Step: Cancel addon\nError: 14047", 5, .7, set())
+            filters = [call.kwargs["filter"] for call in store.return_value.similarity_search_with_score.call_args_list]
+        self.assertEqual(filters, [{"vector_leg": "step"}, {"vector_leg": "error"}])
+        self.assertEqual(result["candidates"][0]["key"], "DEMO-1")
 
     def local_result(self):
         return {"candidates": [], "query_step": "Cancel addon", "query_error": "14047"}

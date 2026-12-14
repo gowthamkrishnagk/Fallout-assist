@@ -287,14 +287,15 @@ def _ingest_with_backoff(client, args: dict, max_waits: int = 10, sleep=None):
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
-def export(records: list[dict], out_dir: Path, push: bool = False) -> dict:
+def export(records: list[dict], out_dir: Path, push: bool = False,
+           new_only: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     docs_dir = out_dir / "docs"
     docs_dir.mkdir(exist_ok=True)
     manifest_path = out_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text("utf-8")) if manifest_path.exists() else {}
     report = {"tickets": 0, "written": 0, "skipped": {}, "unchanged": 0, "pushed": 0,
-              "over_chunk_budget": [], "errors": []}
+              "changed_not_sent": [], "over_chunk_budget": [], "errors": []}
     client = None
     if push:
         from .synapt import SynaptClient
@@ -314,6 +315,11 @@ def export(records: list[dict], out_dir: Path, push: bool = False) -> dict:
         entry = manifest.get(meta["key"], {})
         if entry.get("hash") == digest and entry.get("pushed"):
             report["unchanged"] += 1
+            continue
+        if new_only and entry.get("pushed"):
+            # Already in Synapt with a different text. Synapt cannot replace a
+            # document, so a re-send would leave two versions; count it instead.
+            report["changed_not_sent"].append(meta["key"])
             continue
         entry = {"hash": digest, "pushed": entry.get("pushed", False) and entry.get("hash") == digest}
         if client is not None:

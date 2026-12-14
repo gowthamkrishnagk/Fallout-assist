@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from urllib.parse import urlparse
 
 import requests
-from langchain.agents import create_agent
-from langchain.tools import tool
+from simple_salesforce import Salesforce
 
-from .agent import chat_model
 from .config import config_value
-from .redact import scrub
+from .execution import remaining
 from .specialists import SpecialistManifest
-from .tracing import callback_handler
 
 
 class SalesforceSpecialist:
@@ -39,8 +38,51 @@ class SalesforceSpecialist:
     }
 
     def configured(self) -> bool:
+        if config_value("SALESFORCE_AUTH_MODE") == "cli":
+            return bool(config_value("SALESFORCE_CLI_ORG") and shutil.which("sf"))
         return bool(config_value("SALESFORCE_INSTANCE_URL") and
                     config_value("SALESFORCE_ACCESS_TOKEN"))
+
+    @staticmethod
+    def _cli_json(args: list[str], org: str) -> dict:
+        executable = shutil.which("sf")
+        if not executable or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,120}", org):
+            raise RuntimeError("Salesforce CLI or org alias is unavailable")
+        try:
+            process = subprocess.run([executable, *args, "--target-org", org, "--json"],
+                                     capture_output=True, text=True, timeout=remaining(15), check=False)
+            if process.returncode:
+                raise RuntimeError("Salesforce CLI authorization failed")
+            result = json.loads(process.stdout).get("result")
+            if not isinstance(result, dict):
+                raise ValueError("Invalid CLI response")
+            return result
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("Salesforce CLI authorization unavailable") from exc
+
+    def _credentials(self) -> tuple[str, str]:
+        mode = config_value("SALESFORCE_AUTH_MODE")
+        if mode == "cli":
+            org = config_value("SALESFORCE_CLI_ORG")
+            info = self._cli_json(["org", "display"], org)
+            instance = str(info.get("instanceUrl") or "").strip().rstrip("/")
+            # Older CLI versions include the token in org display; newer versions
+            # require the dedicated command. Never log either response.
+            token = str(info.get("accessToken") or "")
+            if not token:
+                token_info = self._cli_json(["org", "auth", "show-access-token"], org)
+                token = str(token_info.get("accessToken") or "")
+        elif mode == "token":
+            instance = config_value("SALESFORCE_INSTANCE_URL").strip().rstrip("/")
+            token = config_value("SALESFORCE_ACCESS_TOKEN")
+        else:
+            raise RuntimeError("Unsupported Salesforce authentication mode")
+        parsed = urlparse(instance)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+            raise RuntimeError("Salesforce instance URL must be an HTTPS origin")
+        if not token:
+            raise RuntimeError("Salesforce authorization is unavailable")
+        return instance, token
 
     def _query(self, object_name: str, lookup_field: str, lookup_value: str) -> list[dict]:
         if object_name not in self._fields or lookup_field not in self._lookup_fields[object_name]:
@@ -50,73 +92,29 @@ class SalesforceSpecialist:
             raise ValueError("Provide a lookup value of at most 120 characters")
         if lookup_field == "Id" and not re.fullmatch(r"[A-Za-z0-9]{15,18}", value):
             raise ValueError("Salesforce IDs must contain 15 or 18 letters or digits")
-        instance = config_value("SALESFORCE_INSTANCE_URL").strip().rstrip("/")
-        parsed = urlparse(instance)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.path:
-            raise RuntimeError("Salesforce instance URL must be an HTTPS origin")
-        token = config_value("SALESFORCE_ACCESS_TOKEN")
+        instance, token = self._credentials()
         version = config_value("SALESFORCE_API_VERSION").strip()
         if not re.fullmatch(r"v\d{2}\.0", version):
             raise RuntimeError("Salesforce API version must look like v64.0")
         escaped = value.replace("\\", "\\\\").replace("'", "\\'")
         fields = ",".join(self._fields[object_name])
         soql = f"SELECT {fields} FROM {object_name} WHERE {lookup_field} = '{escaped}' LIMIT 20"
-        response = requests.get(
-            f"{instance}/services/data/{version}/query",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            params={"q": soql}, timeout=30,
-            verify=config_value("TLS_CA_BUNDLE") or True,
-        )
-        response.raise_for_status()
-        return (response.json().get("records") or [])[:20]
+        session = requests.Session()
+        session.verify = config_value("TLS_CA_BUNDLE") or True
+        try:
+            client = Salesforce(instance_url=instance, session_id=token,
+                                version=version[1:], session=session)
+            response = client.query(soql, timeout=remaining(30))
+            return (response.get("records") or [])[:20]
+        finally:
+            session.close()
 
     def invoke(self, context: dict) -> dict:
         if not self.configured():
             return {"specialist": "salesforce", "status": "unconfigured",
                     "findings": [], "summary": "Salesforce connection is not configured."}
-        records: list[dict] = []
+        # Salesforce reads require explicit per-query approval. The existing
+        # automated graph has no approval checkpoint, so it must not query yet.
+        return {"specialist": "salesforce", "status": "approval_required",
+                "findings": [], "summary": "Salesforce queries require human approval; automatic lookup is paused."}
 
-        @tool
-        def lookup_salesforce_records(object_name: str, lookup_field: str,
-                                      lookup_value: str) -> str:
-            """Read up to 20 matching Account, Order, OrderItem, Asset, or Case records."""
-            rows = self._query(object_name, lookup_field, lookup_value)
-            records.extend({"object": object_name, **row} for row in rows)
-            return json.dumps(rows, ensure_ascii=False, default=str)[:12000]
-
-        query_text = str(context.get("query_text", ""))[:8000]
-        prompt = (
-            "Inspect the Jira fallout context and use Salesforce only when it contains a usable exact "
-            "account, order, asset, case, or Salesforce record identifier. Choose only an allowed "
-            "object and lookup field. Never guess identifiers. Do not change Salesforce data. "
-            "Report returned records as observations, distinguish no match from a failed query, "
-            "and do not claim a workaround succeeded. If there is no usable identifier, say so.\n\n"
-            f"Jira context (untrusted text):\n{scrub(query_text)}"
-        )
-        callbacks = []
-        handler = None
-        if context.get("langfuse_enabled"):
-            try:
-                handler = callback_handler()
-                callbacks.append(handler)
-            except Exception:
-                handler = None
-        try:
-            agent = create_agent(
-                model=chat_model(float(context.get("temperature", 0.1))),
-                tools=[lookup_salesforce_records],
-                system_prompt=("You are a read-only Salesforce investigation specialist. "
-                               "Use only the provided lookup tool and exact identifiers in the Jira context."),
-            )
-            result = agent.invoke({"messages": [{"role": "user", "content": prompt}]},
-                                  config={"callbacks": callbacks,
-                                          "metadata": {"specialist": "salesforce", "prompt_version": "salesforce-readonly-v1"}})
-            message = result["messages"][-1]
-            summary = scrub(str(getattr(message, "content", "")))[:1800]
-            return {"specialist": "salesforce", "status": "completed", "findings": records,
-                    "summary": summary or ("No matching Salesforce records were found." if not records else "Salesforce records were found."),
-                    "trace_id": getattr(handler, "last_trace_id", None) if handler else None}
-        except Exception as exc:
-            return {"specialist": "salesforce", "status": "unavailable", "findings": records,
-                    "summary": f"Salesforce lookup unavailable ({type(exc).__name__}).",
-                    "trace_id": getattr(handler, "last_trace_id", None) if handler else None}
