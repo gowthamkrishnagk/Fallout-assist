@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from time import monotonic
+
 from langchain_core.callbacks import BaseCallbackHandler
 from pydantic import BaseModel, Field
 
 from .agent import PROMPT_VERSION, _bounded_query, chat_model, _scrub
 from .tracing import callback_handler
 from .config import DEFAULTS
+from .quality import QUALITY_POLICY_VERSION
 from .semantic_cache import lookup
+from .execution import deadline_context
+from . import prompt_log
+
+# A retry shorter than this cannot finish a structured response; return what we have.
+MIN_RETRY_SECONDS = 5
 
 
 class CandidateScore(BaseModel):
@@ -48,8 +56,11 @@ def rerank_candidates(query_text: str, candidates: list[dict], temperature: floa
     info = cache_info if cache_info is not None else {}
     cache, cached, cached_trace = lookup(
         query_text, _bounded_query(_scrub(query_text)), candidates, temperature,
-        f"{PROMPT_VERSION}-rerank", {**DEFAULTS, **(settings or {})}, info)
+        # A changed evidence policy changes what candidates mean, so it invalidates cached scores.
+        f"{PROMPT_VERSION}-rerank-core-v2-{QUALITY_POLICY_VERSION}", {**DEFAULTS, **(settings or {})}, info)
     if cached is not None:
+        prompt_log.note("rerank", f"{PROMPT_VERSION}-rerank", cache=info.get("status", "hit"),
+                        candidates=len(records))
         return cached, cached_trace
     prompt = (
         "Score how relevant each historical Jira case is to the current failure. "
@@ -71,23 +82,46 @@ def rerank_candidates(query_text: str, candidates: list[dict], temperature: floa
             callbacks.append(handler)
         except Exception:
             handler = None
-    model = chat_model(temperature).with_structured_output(RerankResponse)
-    response = model.invoke(prompt, config={
-        "callbacks": callbacks,
-        "metadata": {"prompt_version": f"{PROMPT_VERSION}-rerank"},
-    })
-    parsed = response if isinstance(response, RerankResponse) else RerankResponse.model_validate(response)
-    scored: dict[str, dict] = {}
-    for item in parsed.candidates:
-        if item.source_key in scored:
-            raise ValueError("Reranker returned a duplicate candidate key")
-        scored[item.source_key] = {
-            "llm_score": float(item.relevance), "llm_reason": item.reason[:300],
-        }
     expected = {item["source_key"] for item in records}
-    if set(scored) != expected:
-        raise ValueError("Reranker did not return exactly the supplied candidate keys")
-    trace_id = getattr(handler, "last_trace_id", None) if handler else None
-    if cache is not None:
-        cache.save(scored, trace_id, info)
-    return scored, trace_id
+    best: dict[str, dict] = {}
+    trace_id = None
+    # Near-identical candidates occasionally make the model skip or repeat a key.
+    # Retry once; then keep the valid scores so one omission does not discard all.
+    # Each attempt gets a fresh client whose timeout is the time left in the stage,
+    # so a retry can never outlive the stage deadline.
+    for attempt in range(2):
+        deadline = deadline_context.get()
+        if attempt and deadline is not None and deadline - monotonic() < MIN_RETRY_SECONDS:
+            break  # Keep the valid partial scores rather than start a retry that cannot finish.
+        model = chat_model(temperature).with_structured_output(RerankResponse)
+        # Each attempt is its own recorded model call (prompt, steps, tokens) in the run trace.
+        with prompt_log.record("rerank", f"{PROMPT_VERSION}-rerank",
+                               "(no system prompt; structured RerankResponse output)", prompt) as call:
+            response = model.invoke(prompt, config={
+                "callbacks": [*callbacks, call["_recorder"]],
+                "metadata": {"prompt_version": f"{PROMPT_VERSION}-rerank"},
+            })
+            call["trace_id"] = getattr(handler, "last_trace_id", None) if handler else None
+        parsed = response if isinstance(response, RerankResponse) else RerankResponse.model_validate(response)
+        scored: dict[str, dict] = {}
+        duplicate = False
+        for item in parsed.candidates:
+            if item.source_key in scored:
+                duplicate = True
+                continue
+            scored[item.source_key] = {
+                "llm_score": float(item.relevance), "llm_reason": item.reason[:300],
+            }
+        trace_id = getattr(handler, "last_trace_id", None) if handler else None
+        if not duplicate and set(scored) == expected:
+            if cache is not None:
+                cache.save(scored, trace_id, info)
+            return scored, trace_id
+        valid = {key: value for key, value in scored.items() if key in expected}
+        if len(valid) > len(best):
+            best = valid
+    if not best:
+        raise ValueError("Reranker did not return any of the supplied candidate keys")
+    # Unscored candidates stay unverified in the caller. A partial result is never cached.
+    info["partial_scores"] = sorted(expected - set(best))
+    return best, trace_id

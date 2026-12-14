@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
@@ -48,6 +49,11 @@ class PostgresConnection:
                      "USING GIN (to_tsvector('simple', "
                      "coalesce(summary,'') || ' ' || coalesce(step,'') || ' ' || "
                      "coalesce(error,'') || ' ' || coalesce(body,'')))")
+        self.execute("CREATE INDEX IF NOT EXISTS idx_source_docs_combined_fts ON source_docs "
+                     "USING GIN ((to_tsvector('simple', coalesce(summary,'') || ' ' || "
+                     "coalesce(step,'') || ' ' || coalesce(error,'') || ' ' || coalesce(body,'')) || "
+                     "to_tsvector('simple', coalesce(metadata_json::jsonb->>'order_type','') || ' ' || "
+                     "coalesce(metadata_json::jsonb->>'order_reason',''))))")
 
     def commit(self) -> None:
         self.raw.commit()
@@ -67,23 +73,97 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+class LeaseLost(RuntimeError):
+    """The writer no longer owns the lease that protects these writes."""
+
+
+# (lease name, holder) for writes made by the current job; see fenced().
+_write_fence: ContextVar[tuple[str, str] | None] = ContextVar("fa_write_fence", default=None)
+# True for a strictly read-only session, e.g. a refresh dry run.
+_read_only: ContextVar[bool] = ContextVar("fa_read_only", default=False)
+
+
+@contextmanager
+def fenced(name: str, holder: str) -> Iterator[None]:
+    """Make every connection opened in this context an ownership-checked write transaction.
+
+    Each connection starts a write transaction (SQLite BEGIN IMMEDIATE, PostgreSQL
+    SELECT ... FOR UPDATE on the lease row) and verifies that ``holder`` still owns an
+    unexpired lease before any statement runs. A takeover is itself a write to the
+    lease row, so it cannot commit between the check and this transaction's writes:
+    either the check fails here, or the takeover waits until these writes commit.
+    """
+    token = _write_fence.set((name, holder))
+    try:
+        yield
+    finally:
+        _write_fence.reset(token)
+
+
+@contextmanager
+def read_only() -> Iterator[None]:
+    """Reject every write for this context (dry runs and inspections)."""
+    token = _read_only.set(True)
+    try:
+        yield
+    finally:
+        _read_only.reset(token)
+
+
+class _SqliteTransaction:
+    """A connection already inside the fenced transaction; nested BEGINs are no-ops."""
+
+    def __init__(self, raw: sqlite3.Connection) -> None:
+        self.raw = raw
+
+    def execute(self, sql: str, params: tuple | list = ()):
+        if sql.strip().upper().startswith("BEGIN") and self.raw.in_transaction:
+            return self.raw.cursor()
+        return self.raw.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+
+def _check_fence(db, fence: tuple[str, str]) -> None:
+    name, holder = fence
+    if isinstance(db, PostgresConnection):
+        row = db.execute("SELECT holder,expires_at FROM leases WHERE name=? FOR UPDATE", (name,)).fetchone()
+    else:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT holder,expires_at FROM leases WHERE name=?", (name,)).fetchone()
+    if not row or row["holder"] != holder or row["expires_at"] <= utc_now():
+        raise LeaseLost(f"{name} lease is no longer held by this run; write refused")
+
+
 @contextmanager
 def connect(path: Path = DATABASE_PATH) -> Iterator[sqlite3.Connection | PostgresConnection]:
+    readonly = _read_only.get()
     if database_backend() == "postgres":
         url = os.getenv("DATABASE_URL", "").strip()
         if not url:
             raise RuntimeError("DATABASE_URL is required for PostgreSQL; set DATABASE_BACKEND=sqlite for local fallback")
         db = PostgresConnection(url)
+        if readonly:
+            db.execute("SET TRANSACTION READ ONLY")
+    elif readonly:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        db.row_factory = sqlite3.Row
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(str(path), timeout=30)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA foreign_keys=ON")
+    fence = None if readonly else _write_fence.get()
     try:
+        if fence:
+            _check_fence(db, fence)
+            if not isinstance(db, PostgresConnection):
+                db = _SqliteTransaction(db)
         yield db
         db.commit()
-    except Exception:
+    except BaseException:
         db.rollback()
         raise
     finally:
@@ -108,6 +188,25 @@ def initialize() -> None:
             payload TEXT NOT NULL,
             changed_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS progressive_reviews (
+            id TEXT PRIMARY KEY,
+            issue_key TEXT NOT NULL,
+            issue_updated TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL,
+            publish_requested INTEGER NOT NULL DEFAULT 0,
+            scan_context_hash TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            local_status TEXT NOT NULL DEFAULT 'pending',
+            rovo_status TEXT NOT NULL DEFAULT 'pending',
+            local_json TEXT NOT NULL DEFAULT '{}',
+            rovo_json TEXT NOT NULL DEFAULT '{}',
+            comment_status TEXT NOT NULL DEFAULT 'not_requested',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_progressive_active_issue
+            ON progressive_reviews(issue_key,publish_requested)
+            WHERE status IN ('queued','running');
         CREATE TABLE IF NOT EXISTS falloutassist_api_keys (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -144,6 +243,8 @@ def initialize() -> None:
             indexed_at TEXT NOT NULL,
             metadata_json TEXT NOT NULL DEFAULT '{}'
         );
+        CREATE INDEX IF NOT EXISTS idx_source_docs_failure_signature
+            ON source_docs(source_type, lower(trim(step)), lower(trim(error)));
         CREATE TABLE IF NOT EXISTS uploaded_documents (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -203,6 +304,8 @@ def initialize() -> None:
             WHERE external_reference<>'';
         CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5(
             source_key UNINDEXED, summary, step, error, body);
+        CREATE VIRTUAL TABLE IF NOT EXISTS source_meta_fts USING fts5(
+            source_key UNINDEXED, order_type, order_reason);
         CREATE TABLE IF NOT EXISTS app_state (
             key TEXT PRIMARY KEY, value TEXT NOT NULL
         );
@@ -218,6 +321,16 @@ def initialize() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_semantic_cache_scope ON semantic_cache(scope,created_at);
         DROP TABLE IF EXISTS users;
+        CREATE TABLE IF NOT EXISTS dashboard_users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_login_at TEXT NOT NULL DEFAULT '',
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS rules (
             id TEXT PRIMARY KEY, status TEXT NOT NULL,
             error_pattern TEXT NOT NULL, failed_step TEXT NOT NULL DEFAULT '',
@@ -243,6 +356,7 @@ def initialize() -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_investigations_issue ON investigations(issue_key, created_at);
+        CREATE INDEX IF NOT EXISTS idx_investigations_created ON investigations(created_at);
         CREATE TABLE IF NOT EXISTS publications (
             issue_key TEXT PRIMARY KEY,
             comment_id TEXT NOT NULL,
@@ -279,10 +393,23 @@ def initialize() -> None:
             previous_hash TEXT NOT NULL,
             event_hash TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action, id);
+        CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at);
         CREATE TABLE IF NOT EXISTS leases (
             name TEXT PRIMARY KEY,
             holder TEXT NOT NULL,
             expires_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS vector_generations (
+            source_key TEXT PRIMARY KEY,
+            generation TEXT NOT NULL,
+            activated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS vector_retired_generations (
+            source_key TEXT NOT NULL,
+            generation TEXT NOT NULL,
+            retired_at TEXT NOT NULL,
+            PRIMARY KEY (source_key, generation)
         );
         CREATE TABLE IF NOT EXISTS scan_state (
             issue_key TEXT PRIMARY KEY,
@@ -292,6 +419,18 @@ def initialize() -> None:
             processed_at TEXT NOT NULL
         );
         """)
+        from .fallout_analytics import initialize as initialize_reports
+        initialize_reports(db)
+        # Lease ownership details for status and recovery; the expiry still decides ownership.
+        lease_columns = ("acquired_at", "renewed_at", "progress_at", "owner")
+        if isinstance(db, PostgresConnection):
+            for column in lease_columns:
+                db.execute(f"ALTER TABLE leases ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
+        else:
+            present = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+            for column in lease_columns:
+                if column not in present:
+                    db.execute(f"ALTER TABLE leases ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         if isinstance(db, PostgresConnection):
             db.execute("ALTER TABLE investigations ADD COLUMN IF NOT EXISTS rerank_json TEXT NOT NULL DEFAULT '[]'")
             db.execute("ALTER TABLE source_docs ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}'")
@@ -311,6 +450,18 @@ def initialize() -> None:
             row["name"] for row in db.execute("PRAGMA table_info(feedback)")
         }:
             db.execute("ALTER TABLE feedback ADD COLUMN workaround_version_id TEXT NOT NULL DEFAULT ''")
+        if not isinstance(db, PostgresConnection):
+            db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS source_meta_fts USING fts5("
+                       "source_key UNINDEXED, order_type, order_reason)")
+            source_count = db.execute("SELECT COUNT(*) AS n FROM source_docs").fetchone()["n"]
+            meta_count = db.execute("SELECT COUNT(*) AS n FROM source_meta_fts").fetchone()["n"]
+            if source_count != meta_count:
+                db.execute("DELETE FROM source_meta_fts")
+                for row in db.execute("SELECT source_key,metadata_json FROM source_docs").fetchall():
+                    meta = json.loads(row["metadata_json"] or "{}")
+                    db.execute("INSERT INTO source_meta_fts(source_key,order_type,order_reason) "
+                               "VALUES (?,?,?)", (row["source_key"], meta.get("order_type", ""),
+                                                   meta.get("order_reason", "")))
         db.execute("DROP INDEX IF EXISTS idx_feedback_one_vote")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_one_vote "
                    "ON feedback(issue_key,candidate_key,actor,workaround_version_id)")
@@ -324,7 +475,7 @@ def initialize() -> None:
 def settings() -> dict:
     with connect() as db:
         values = {row["key"]: json.loads(row["value_json"])
-                  for row in db.execute("SELECT key,value_json FROM settings")}
+                  for row in db.execute("SELECT key,value_json FROM settings") if row["key"] in DEFAULTS}
     return validated_settings(values)
 
 
@@ -450,8 +601,8 @@ def revoke_falloutassist_api_key(key_id: str, actor: str) -> bool:
 
 
 def integration_secret(key: str, *, consume: bool = False) -> dict | None:
-    """Internal OAuth state, encrypted and excluded from connection snapshots."""
-    if not key.startswith("rovo_a2a:"):
+    """Encrypted internal job state; the legacy namespace remains readable for upgrades."""
+    if not key.startswith(("falloutassist:", "rovo_a2a:")):
         raise ValueError("Unknown integration")
     with connect() as db:
         if consume:
@@ -462,34 +613,16 @@ def integration_secret(key: str, *, consume: bool = False) -> dict | None:
 
 
 def save_integration_secret(key: str, value: dict) -> None:
-    if not key.startswith("rovo_a2a:"):
+    if not key.startswith(("falloutassist:", "rovo_a2a:")):
         raise ValueError("Unknown integration")
     encrypted = _cipher().encrypt(_json(value).encode()).decode()
     with connect() as db:
         db.execute("INSERT INTO integration_secrets(key,payload,changed_at) VALUES (?,?,?) "
                    "ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,changed_at=excluded.changed_at",
                    (key, encrypted, utc_now()))
-        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
-        db.execute("DELETE FROM integration_secrets WHERE key LIKE ? AND changed_at<?", ("rovo_a2a:pending:%", cutoff))
-        history_cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        db.execute("DELETE FROM integration_secrets WHERE key LIKE ? AND changed_at<?",
-                   ("rovo_a2a:history:%", history_cutoff))
-        knowledge_cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        db.execute("DELETE FROM integration_secrets WHERE key LIKE ? AND changed_at<?",
-                   ("rovo_a2a:knowledge:%", knowledge_cutoff))
-        refresh_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-        db.execute("DELETE FROM integration_secrets WHERE key LIKE ? AND changed_at<?",
-                   ("rovo_a2a:refresh:%", refresh_cutoff))
         jobs_cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
         db.execute("DELETE FROM integration_secrets WHERE key LIKE ? AND changed_at<?",
-                   ("rovo_a2a:knowledge_job:%", jobs_cutoff))
-
-
-def delete_integration_secrets() -> None:
-    with connect() as db:
-        db.execute("DELETE FROM integration_secrets WHERE key LIKE ? "
-                   "AND key NOT LIKE ? AND key<>?",
-                   ("rovo_a2a:%", "rovo_a2a:knowledge_job:%", "rovo_a2a:knowledge_queue"))
+                   ("falloutassist:knowledge_job:%", jobs_cutoff))
 
 
 def connection_snapshot() -> dict:
@@ -501,6 +634,16 @@ def connection_snapshot() -> dict:
             row = db.execute("SELECT value FROM connection_config WHERE key=?", (key,)).fetchone()
         secrets[key] = bool(connection_value(key)) if row else bool(os.getenv(key, "").strip())
     return {"values": values, "secrets": secrets}
+
+
+def _loopback_http(value: str) -> bool:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(value)
+        return (parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+                and not parts.username and not parts.password)
+    except ValueError:
+        return False
 
 
 def update_connection_config(changes: dict, actor: str) -> dict:
@@ -526,14 +669,32 @@ def update_connection_config(changes: dict, actor: str) -> dict:
                 raise ValueError("Redis connection must be a redis:// or rediss:// URL with a valid host, port and database")
         if key == "SEMANTIC_CACHE_NAMESPACE" and not re.fullmatch(r"[a-z][a-z0-9_]{2,59}", value):
             raise ValueError("Cache namespace must contain 3–60 lowercase letters, digits or underscores, starting with a letter")
-        if key in {"JIRA_BASE_URL", "AZURE_OPENAI_ENDPOINT"} and value and not value.startswith("https://"):
+        if key in {"JIRA_BASE_URL", "AZURE_OPENAI_ENDPOINT", "AZURE_RESPONSES_ENDPOINT"} and value and not value.startswith("https://"):
             raise ValueError(f"{key} must use HTTPS")
-        if key == "LANGFUSE_BASE_URL" and value and not value.startswith("https://"):
-            raise ValueError("LANGFUSE_BASE_URL must use HTTPS")
+        if key == "AZURE_RESPONSES_ENDPOINT" and value:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(value)
+            if not parsed.hostname or parsed.username or parsed.password or parsed.path.strip('/') or parsed.query or parsed.fragment:
+                raise ValueError("Azure Responses endpoint must be an HTTPS resource origin without a path")
+        if key == "LANGFUSE_BASE_URL" and value and not (
+                value.startswith("https://") or _loopback_http(value)):
+            # Plain HTTP only to a Langfuse on this same host: keys never cross the network.
+            raise ValueError("LANGFUSE_BASE_URL must use HTTPS, or http://127.0.0.1 / http://localhost "
+                             "for a Langfuse running on this server")
         if key == "TLS_CA_BUNDLE" and value and not Path(value).expanduser().is_file():
             raise ValueError("TLS_CA_BUNDLE must point to an existing CA bundle file")
         if key == "JIRA_HISTORY_BACKEND" and value not in {"rovo", "local"}:
             raise ValueError("JIRA_HISTORY_BACKEND must be rovo or local")
+        if key == "SALESFORCE_AUTH_MODE" and value not in {"token", "cli"}:
+            raise ValueError("SALESFORCE_AUTH_MODE must be token or cli")
+        if key == "SALESFORCE_CLI_ORG" and value and not re.fullmatch(r"[A-Za-z0-9_.@-]{1,120}", value):
+            raise ValueError("Invalid Salesforce CLI org alias or username")
+        if key == "CHAT_PROVIDER" and value not in {"azure", "azure_responses", "openai"}:
+            raise ValueError("Invalid chat provider")
+        if key == "OPENAI_CHAT_MODEL" and value != "gpt-6.1-terra":
+            raise ValueError("OPENAI_CHAT_MODEL must be gpt-6.1-terra")
+        if key in {"OPENAI_CHAT_REASONING_EFFORT", "AZURE_RESPONSES_REASONING_EFFORT"} and value not in {"none", "low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("Unsupported Terra reasoning effort")
         if key in {"JIRA_FEEDBACK_FIELD_ID", "JIRA_SUGGESTED_WORKAROUND_FIELD_ID"} and value and not re.fullmatch(r"customfield_\d+", value):
             raise ValueError(f"Invalid Jira field ID: {key}")
         if key == "EMBEDDING_MODEL" and value != connection_snapshot()["values"][key] and usable_document_count():
@@ -596,6 +757,190 @@ def recent_audit(limit: int = 100) -> list[dict]:
     with connect() as db:
         rows = db.execute("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [{**dict(row), "data": json.loads(row["data_json"])} for row in rows]
+
+
+# ---- dashboard users ------------------------------------------------------
+# Passwords are deliberately lenient (4+ characters, no complexity rules) at the
+# operator's request. Hashing, account lockout and roles compensate.
+PASSWORD_MIN, PASSWORD_MAX = 4, 128
+ROLES = ("admin", "viewer")
+LOCKOUT_ATTEMPTS, LOCKOUT_MINUTES = 10, 15
+_USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
+_PBKDF2_ITERATIONS = 240_000
+
+
+def _hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def _password_matches(password: str, stored: str) -> bool:
+    try:
+        scheme, iterations, salt, expected = stored.split("$")
+    except ValueError:
+        return False
+    if scheme != "pbkdf2_sha256":
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), int(iterations))
+    return secrets.compare_digest(digest.hex(), expected)
+
+
+def validate_password(password: object) -> str:
+    if not isinstance(password, str) or not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+        raise ValueError(f"Passwords need {PASSWORD_MIN} to {PASSWORD_MAX} characters.")
+    return password
+
+
+def _public_user(row) -> dict:
+    return {key: row[key] for key in ("id", "username", "role", "created_at", "last_login_at")} | {
+        "locked": bool(row["locked_until"] and row["locked_until"] > utc_now())}
+
+
+def user_count() -> int:
+    with connect() as db:
+        return int(db.execute("SELECT COUNT(*) AS n FROM dashboard_users").fetchone()["n"])
+
+
+def list_users() -> list[dict]:
+    with connect() as db:
+        rows = db.execute("SELECT * FROM dashboard_users ORDER BY username").fetchall()
+    return [_public_user(row) for row in rows]
+
+
+def get_user(user_id: str) -> dict | None:
+    with connect() as db:
+        row = db.execute("SELECT * FROM dashboard_users WHERE id=?", (user_id,)).fetchone()
+    return _public_user(row) if row else None
+
+
+def create_user(username: str, password: str, role: str, actor: str) -> dict:
+    username = str(username or "").strip()
+    if not _USERNAME.fullmatch(username):
+        raise ValueError("Usernames use 1 to 64 letters, digits, dots, dashes, underscores or @.")
+    if role not in ROLES:
+        raise ValueError("Role must be admin or viewer.")
+    validate_password(password)
+    user_id = uuid.uuid4().hex
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM dashboard_users WHERE lower(username)=lower(?)", (username,)).fetchone():
+            raise ValueError("That username is already taken.")
+        db.execute("INSERT INTO dashboard_users(id,username,password_hash,role,created_at) VALUES (?,?,?,?,?)",
+                   (user_id, username, _hash_password(password), role, utc_now()))
+        _append_audit(db, actor, "user_created", username, {"role": role})
+    return get_user(user_id)
+
+
+def authenticate(username: str, password: str) -> tuple[dict | None, str]:
+    """Return (user, "") on success, else (None, reason). Repeated failures lock the account."""
+    now = utc_now()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM dashboard_users WHERE lower(username)=lower(?)",
+                         (str(username or "").strip(),)).fetchone()
+        if not row:
+            _hash_password(str(password or ""))  # similar timing for unknown usernames
+            return None, "invalid"
+        if row["locked_until"] and row["locked_until"] > now:
+            return None, "locked"
+        if not _password_matches(str(password or ""), row["password_hash"]):
+            attempts = int(row["failed_attempts"]) + 1
+            locked = ""
+            if attempts >= LOCKOUT_ATTEMPTS:
+                locked = (datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+                attempts = 0
+                _append_audit(db, row["username"], "user_locked", row["username"],
+                              {"minutes": LOCKOUT_MINUTES})
+            db.execute("UPDATE dashboard_users SET failed_attempts=?,locked_until=? WHERE id=?",
+                       (attempts, locked, row["id"]))
+            return None, "locked" if locked else "invalid"
+        db.execute("UPDATE dashboard_users SET failed_attempts=0,locked_until='',last_login_at=? WHERE id=?",
+                   (now, row["id"]))
+        _append_audit(db, row["username"], "user_signed_in", row["username"], {})
+        user = dict(row) | {"last_login_at": now, "locked_until": ""}
+    return _public_user(user), ""
+
+
+def update_user(user_id: str, actor: str, *, role: str | None = None,
+                password: str | None = None) -> dict | None:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM dashboard_users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            return None
+        changed = {}
+        if role is not None and role != row["role"]:
+            if role not in ROLES:
+                raise ValueError("Role must be admin or viewer.")
+            if row["role"] == "admin" and _admin_count(db) <= 1:
+                raise ValueError("Keep at least one admin.")
+            db.execute("UPDATE dashboard_users SET role=? WHERE id=?", (role, user_id))
+            changed["role"] = role
+        if password is not None:
+            db.execute("UPDATE dashboard_users SET password_hash=?,failed_attempts=0,locked_until='' WHERE id=?",
+                       (_hash_password(validate_password(password)), user_id))
+            changed["password"] = "changed"
+        if changed:
+            _append_audit(db, actor, "user_updated", row["username"], changed)
+    return get_user(user_id)
+
+
+def verify_user_password(user_id: str, password: str) -> bool:
+    with connect() as db:
+        row = db.execute("SELECT password_hash FROM dashboard_users WHERE id=?", (user_id,)).fetchone()
+    return bool(row and _password_matches(str(password or ""), row["password_hash"]))
+
+
+def _admin_count(db) -> int:
+    return int(db.execute("SELECT COUNT(*) AS n FROM dashboard_users WHERE role='admin'").fetchone()["n"])
+
+
+def delete_user(user_id: str, actor: str) -> bool:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM dashboard_users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            return False
+        if row["role"] == "admin" and _admin_count(db) <= 1:
+            raise ValueError("Keep at least one admin.")
+        db.execute("DELETE FROM dashboard_users WHERE id=?", (user_id,))
+        _append_audit(db, actor, "user_deleted", row["username"], {})
+    return True
+
+
+def audit_since(since: str, actions: tuple[str, ...] = (), limit: int = 5000) -> list[dict]:
+    """Audit events created at or after an ISO timestamp, newest first (read-only)."""
+    sql = "SELECT * FROM audit_events WHERE created_at>=?"
+    params: list = [since]
+    if actions:
+        sql += " AND action IN (" + ",".join("?" for _ in actions) + ")"
+        params.extend(actions)
+    with connect() as db:
+        # Order by time (same order as id) so the created_at index bounds the read.
+        rows = db.execute(sql + " ORDER BY created_at DESC LIMIT ?", (*params, limit)).fetchall()
+    return [{**dict(row), "data": json.loads(row["data_json"])} for row in rows]
+
+
+def latest_audit_event(action: str) -> dict | None:
+    with connect() as db:
+        row = db.execute("SELECT * FROM audit_events WHERE action=? ORDER BY id DESC LIMIT 1",
+                         (action,)).fetchone()
+    return {**dict(row), "data": json.loads(row["data_json"])} if row else None
+
+
+def investigations_since(since: str, limit: int = 2000) -> list[dict]:
+    with connect() as db:
+        rows = db.execute("SELECT * FROM investigations WHERE created_at>=? "
+                          "ORDER BY created_at DESC LIMIT ?", (since, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def feedback_since(since: str, limit: int = 5000) -> list[dict]:
+    with connect() as db:
+        rows = db.execute("SELECT * FROM feedback WHERE created_at>=? ORDER BY id DESC LIMIT ?",
+                          (since, limit)).fetchall()
+    return [dict(row) for row in rows]
 
 
 def verify_audit() -> dict:
@@ -711,6 +1056,11 @@ def source_document(key: str) -> dict | None:
     return result
 
 
+def graph_neighbors(seed_keys: list[str], excluded: set[str], cap: int = 8) -> list[dict]:
+    from .ticket_graph import expand
+    return expand(seed_keys, excluded, cap)
+
+
 def source_detail(key: str) -> dict | None:
     with connect() as db:
         row = db.execute("""SELECT d.*,q.tier,q.reasons_json FROM source_docs d
@@ -753,6 +1103,11 @@ def upsert_document(item: dict, tier: str, reasons: list[str]) -> bool:
             db.execute("INSERT INTO source_fts(source_key,summary,step,error,body) VALUES (?,?,?,?,?)",
                        (item["source_key"], item["summary"], item["step"],
                         item["error"], item["body"]))
+            db.execute("DELETE FROM source_meta_fts WHERE source_key=?", (item["source_key"],))
+            metadata = item.get("metadata") or {}
+            db.execute("INSERT INTO source_meta_fts(source_key,order_type,order_reason) "
+                       "VALUES (?,?,?)", (item["source_key"], metadata.get("order_type", ""),
+                                           metadata.get("order_reason", "")))
         db.execute("""INSERT INTO source_quality
             (source_type,source_key,tier,reasons_json,summary,step,error,updated_at)
             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_key) DO UPDATE SET
@@ -770,7 +1125,26 @@ def remove_document(key: str) -> None:
         db.execute("DELETE FROM source_docs WHERE source_key=?", (key,))
         if not isinstance(db, PostgresConnection):
             db.execute("DELETE FROM source_fts WHERE source_key=?", (key,))
+            db.execute("DELETE FROM source_meta_fts WHERE source_key=?", (key,))
         db.execute("DELETE FROM source_quality WHERE source_key=?", (key,))
+
+
+def clear_jira_history(actor: str) -> int:
+    """Remove every ingested Jira ticket (not uploaded documents) before a re-ingest.
+
+    Feedback, workaround versions and their recorded outcomes are kept so the
+    re-ingest re-attaches evidence instead of losing operator history."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        keys = [row["source_key"] for row in db.execute(
+            "SELECT source_key FROM source_docs WHERE source_type='ticket'").fetchall()]
+        db.execute("DELETE FROM source_docs WHERE source_type='ticket'")
+        for key in keys:
+            if not isinstance(db, PostgresConnection):
+                db.execute("DELETE FROM source_fts WHERE source_key=?", (key,))
+            db.execute("DELETE FROM source_quality WHERE source_key=?", (key,))
+        _append_audit(db, actor, "jira_history_cleared", "jira", {"removed_documents": len(keys)})
+    return len(keys)
 
 
 def all_document_keys(source_type: str = "") -> list[str]:
@@ -1040,35 +1414,54 @@ def uuid4_hex() -> str:
     return uuid.uuid4().hex
 
 
-def lexical_keys(query: str, limit: int, *, error: str = "") -> list[str]:
+def lexical_keys(query: str, limit: int, *, error: str = "",
+                 order_type: str = "", order_reason: str = "") -> list[str]:
     import re
     from .history import extract_error_code
     # Reserve the front of the bounded query for the code and error, before a
     # long failed-step name. Deduplicate without spending the term budget twice.
     code = extract_error_code(error or query)
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]+|\d+", f"{code} {error} {query}")
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]+|\d+",
+                        f"{code} {error} {order_type} {order_reason} {query}")
     terms = list(dict.fromkeys(token.lower() for token in tokens))[:32]
     if not terms:
         return []
     expression = " OR ".join(f'"{term}"' for term in terms)
+    metadata_tokens = list(dict.fromkeys(
+        token.casefold() for value in (order_type, order_reason)
+        for token in re.findall(r"[A-Za-z0-9]+", value) if len(token) > 1))
+    metadata_expression = " OR ".join(f'"{term}"' for term in metadata_tokens)
     with connect() as db:
         if isinstance(db, PostgresConnection):
             rows = db.execute("""SELECT source_key FROM source_docs
-                WHERE to_tsvector('simple', coalesce(summary,'') || ' ' ||
+                WHERE (to_tsvector('simple', coalesce(summary,'') || ' ' ||
                     coalesce(step,'') || ' ' || coalesce(error,'') || ' ' ||
-                    coalesce(body,'')) @@ to_tsquery('simple', ?)
+                    coalesce(body,'')) || to_tsvector('simple',
+                    coalesce(metadata_json::jsonb->>'order_type','') || ' ' ||
+                    coalesce(metadata_json::jsonb->>'order_reason','')))
+                    @@ to_tsquery('simple', ?)
                 ORDER BY ts_rank(
                     setweight(to_tsvector('simple', coalesce(error,'')), 'A') ||
                     setweight(to_tsvector('simple', coalesce(step,'')), 'B') ||
                     setweight(to_tsvector('simple', coalesce(summary,'')), 'C') ||
-                    setweight(to_tsvector('simple', coalesce(body,'')), 'D'),
+                    setweight(to_tsvector('simple', coalesce(body,'')), 'D') ||
+                    setweight(to_tsvector('simple',
+                        coalesce(metadata_json::jsonb->>'order_type','') || ' ' ||
+                        coalesce(metadata_json::jsonb->>'order_reason','')), 'C'),
                     to_tsquery('simple', ?)) DESC, source_key LIMIT ?""",
                 (" | ".join(terms), " | ".join(terms), limit)).fetchall()
         else:
             rows = db.execute("SELECT source_key FROM source_fts WHERE source_fts MATCH ? "
                               "ORDER BY bm25(source_fts,0.0,1.0,2.0,5.0,0.5), source_key LIMIT ?",
                               (expression, limit)).fetchall()
-    return [r["source_key"] for r in rows]
+            metadata_rows = (db.execute(
+                "SELECT source_key FROM source_meta_fts WHERE source_meta_fts MATCH ? "
+                "ORDER BY bm25(source_meta_fts,0.0,1.0,1.0),source_key LIMIT ?",
+                (metadata_expression, limit)).fetchall() if metadata_expression else [])
+    result = list(dict.fromkeys(r["source_key"] for r in rows))
+    if not isinstance(db, PostgresConnection):
+        result.extend(key for key in (r["source_key"] for r in metadata_rows) if key not in result)
+    return result[:limit]
 
 
 def feedback_net(candidate_key: str, step: str, error: str, workaround_version_id: str = "") -> int:
@@ -1164,6 +1557,105 @@ def investigation(item_id: str) -> dict | None:
 def update_investigation_status(item_id: str, status: str) -> None:
     with connect() as db:
         db.execute("UPDATE investigations SET status=? WHERE id=?", (status, item_id))
+
+
+def update_investigation_comment(item_id: str, body: str) -> None:
+    with connect() as db:
+        db.execute("UPDATE investigations SET comment_body=? WHERE id=?", (body, item_id))
+
+
+def create_progressive_review(issue_key: str, issue_updated: str, actor: str,
+                              publish_requested: bool, scan_context_hash: str = "") -> dict:
+    item_id = uuid.uuid4().hex
+    now = utc_now()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    with connect() as db:
+        if isinstance(db, PostgresConnection):
+            db.execute("SELECT pg_advisory_xact_lock(?)", (5550000001,))
+        else:
+            db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM progressive_reviews WHERE status IN ('completed','failed') AND updated_at<?", (cutoff,))
+        existing = db.execute("SELECT * FROM progressive_reviews WHERE issue_key=? AND publish_requested=? "
+                              "AND status IN ('queued','running') ORDER BY created_at LIMIT 1",
+                              (issue_key, int(publish_requested))).fetchone()
+        if existing:
+            if scan_context_hash and not existing["scan_context_hash"]:
+                db.execute("UPDATE progressive_reviews SET scan_context_hash=?,issue_updated=?,updated_at=? WHERE id=?",
+                           (scan_context_hash, issue_updated, now, existing["id"]))
+                existing = db.execute("SELECT * FROM progressive_reviews WHERE id=?", (existing["id"],)).fetchone()
+            return dict(existing)
+        count = db.execute("SELECT COUNT(*) AS n FROM progressive_reviews WHERE status IN ('queued','running')").fetchone()["n"]
+        if count >= 100:
+            raise RuntimeError("The review queue is full. Retry shortly.")
+        db.execute("INSERT INTO progressive_reviews(id,issue_key,issue_updated,actor,publish_requested,scan_context_hash,status,created_at,updated_at) "
+                   "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                   (item_id, issue_key, issue_updated, actor, int(publish_requested), scan_context_hash, "queued", now, now))
+        row = db.execute("SELECT * FROM progressive_reviews WHERE issue_key=? AND publish_requested=? "
+                         "AND status IN ('queued','running') ORDER BY created_at LIMIT 1",
+                         (issue_key, int(publish_requested))).fetchone()
+    if not row:
+        raise RuntimeError("Could not queue the review")
+    return dict(row)
+
+
+def progressive_review(item_id: str) -> dict | None:
+    with connect() as db:
+        row = db.execute("SELECT * FROM progressive_reviews WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    result["local"] = json.loads(result.pop("local_json") or "{}")
+    result["rovo"] = json.loads(result.pop("rovo_json") or "{}")
+    return result
+
+
+def progressive_review_for_investigation(issue_key: str, investigation_id: str) -> str | None:
+    with connect() as db:
+        rows = db.execute("SELECT id,local_json FROM progressive_reviews WHERE issue_key=? "
+                          "ORDER BY created_at DESC LIMIT 100", (issue_key,)).fetchall()
+    for row in rows:
+        if json.loads(row["local_json"] or "{}").get("investigation_id") == investigation_id:
+            return row["id"]
+    return None
+
+
+def pending_progressive_reviews() -> list[str]:
+    with connect() as db:
+        rows = db.execute("SELECT id FROM progressive_reviews WHERE status IN ('queued','running') "
+                          "ORDER BY publish_requested,created_at LIMIT 100").fetchall()
+    return [row["id"] for row in rows]
+
+
+def recover_progressive_reviews() -> None:
+    """Resume interrupted reviews and retire the unused second-branch state."""
+    with connect() as db:
+        db.execute("UPDATE progressive_reviews SET local_status='pending' "
+                   "WHERE status IN ('queued','running') AND local_status='running'")
+        db.execute("UPDATE progressive_reviews SET rovo_status='skipped',rovo_json='{}' "
+                   "WHERE status IN ('queued','running')")
+
+
+def update_progressive_review(item_id: str, **changes) -> None:
+    allowed = {"status", "local_status", "rovo_status", "local_json", "rovo_json", "comment_status"}
+    if not changes or not set(changes).issubset(allowed):
+        raise ValueError("Invalid review update")
+    changes["updated_at"] = utc_now()
+    columns = ",".join(f"{name}=?" for name in changes)
+    with connect() as db:
+        db.execute(f"UPDATE progressive_reviews SET {columns} WHERE id=?", (*changes.values(), item_id))
+
+
+def update_investigation_review_comment(item_id: str, body: str) -> None:
+    """Keep a lifecycle review notice consistent with the saved investigation."""
+    with connect() as db:
+        row = db.execute("SELECT settings_json FROM investigations WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            raise ValueError("Investigation not found")
+        settings = json.loads(row["settings_json"] or "{}")
+        settings["review_required"] = True
+        db.execute("UPDATE investigations SET tier=?,comment_body=?,reason_json=?,settings_json=? WHERE id=?",
+                   ("low", body, _json(["Knowledge document is expired or not approved for use"]),
+                    _json(settings), item_id))
 
 
 def publication(issue_key: str) -> dict | None:
@@ -1272,30 +1764,148 @@ def save_scan_record(issue_key: str, issue_updated: str, context_hash: str,
             (issue_key, issue_updated, context_hash, status, utc_now()))
 
 
-def claim_lease(name: str, holder: str, seconds: int) -> bool:
+def claim_lease(name: str, holder: str, seconds: int, owner: str = "") -> bool:
+    """Acquire a free or expired lease, or extend one this holder already owns."""
     expires = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
     now = utc_now()
     with connect() as db:
         if isinstance(db, PostgresConnection):
-            cursor = db.execute("""INSERT INTO leases(name,holder,expires_at) VALUES (?,?,?)
-                ON CONFLICT(name) DO UPDATE SET holder=excluded.holder,
-                    expires_at=excluded.expires_at
-                WHERE leases.expires_at <= ? OR leases.holder = excluded.holder""",
-                (name, holder, expires, now))
+            cursor = db.execute("""INSERT INTO leases(name,holder,expires_at,acquired_at,renewed_at,progress_at,owner)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(name) DO UPDATE SET holder=excluded.holder, expires_at=excluded.expires_at,
+                    renewed_at=excluded.renewed_at,
+                    acquired_at=CASE WHEN leases.holder = excluded.holder THEN leases.acquired_at ELSE excluded.acquired_at END,
+                    progress_at=CASE WHEN leases.holder = excluded.holder THEN leases.progress_at ELSE excluded.progress_at END,
+                    owner=CASE WHEN leases.holder = excluded.holder THEN leases.owner ELSE excluded.owner END
+                WHERE (leases.expires_at <= ? AND leases.holder <> excluded.holder)
+                   OR (leases.holder = excluded.holder AND leases.expires_at > ?)""",
+                (name, holder, expires, now, now, now, owner[:200], now, now))
             return bool(cursor.rowcount)
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT holder,expires_at FROM leases WHERE name=?", (name,)).fetchone()
         if row and row["expires_at"] > now and row["holder"] != holder:
             return False
-        db.execute("INSERT INTO leases(name,holder,expires_at) VALUES (?,?,?) "
-                   "ON CONFLICT(name) DO UPDATE SET holder=excluded.holder,expires_at=excluded.expires_at",
-                   (name, holder, expires))
+        if row and row["holder"] == holder and row["expires_at"] <= now:
+            return False  # The old run lost ownership; it must not continue as if it had not.
+        if row and row["holder"] == holder:
+            db.execute("UPDATE leases SET expires_at=?,renewed_at=? WHERE name=?", (expires, now, name))
+        else:
+            db.execute("INSERT INTO leases(name,holder,expires_at,acquired_at,renewed_at,progress_at,owner) "
+                       "VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET holder=excluded.holder,"
+                       "expires_at=excluded.expires_at,acquired_at=excluded.acquired_at,"
+                       "renewed_at=excluded.renewed_at,progress_at=excluded.progress_at,owner=excluded.owner",
+                       (name, holder, expires, now, now, now, owner[:200]))
         return True
 
 
-def release_lease(name: str, holder: str) -> None:
+LEGACY_GENERATION = ""     # vectors written before generations existed
+NO_GENERATION = "-"        # source deliberately removed from vector search
+
+
+def active_generations(keys: list[str]) -> dict[str, str]:
+    """Active vector generation per source; a missing key means legacy vectors."""
+    keys = list(dict.fromkeys(keys))
+    result: dict[str, str] = {}
     with connect() as db:
-        db.execute("DELETE FROM leases WHERE name=? AND holder=?", (name, holder))
+        for start in range(0, len(keys), 500):
+            chunk = keys[start:start + 500]
+            rows = db.execute("SELECT source_key,generation FROM vector_generations WHERE source_key IN ("
+                              + ",".join("?" * len(chunk)) + ")", chunk).fetchall()
+            result.update({row["source_key"]: row["generation"] for row in rows})
+    return result
+
+
+def activate_vector_generation(key: str, generation: str) -> str:
+    """Atomically make ``generation`` the searchable one; returns the one it replaced.
+
+    Under a write fence (see fenced) this runs in the ownership-checked transaction,
+    so a run that lost its lease cannot change what search sees.
+    """
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT generation FROM vector_generations WHERE source_key=?", (key,)).fetchone()
+        db.execute("INSERT INTO vector_generations(source_key,generation,activated_at) VALUES (?,?,?) "
+                   "ON CONFLICT(source_key) DO UPDATE SET generation=excluded.generation,"
+                   "activated_at=excluded.activated_at", (key, generation, utc_now()))
+        previous = row["generation"] if row else LEGACY_GENERATION
+        # Remember what became obsolete, so cleanup can be retried after a failure.
+        db.execute("INSERT INTO vector_retired_generations(source_key,generation,retired_at) VALUES (?,?,?) "
+                   "ON CONFLICT(source_key,generation) DO NOTHING", (key, previous, utc_now()))
+    return previous
+
+
+def retired_generations(key: str) -> set[str]:
+    with connect() as db:
+        return {row["generation"] for row in db.execute(
+            "SELECT generation FROM vector_retired_generations WHERE source_key=?", (key,))}
+
+
+def forget_retired_generations(key: str, generations: set[str]) -> None:
+    with connect() as db:
+        for generation in generations:
+            db.execute("DELETE FROM vector_retired_generations WHERE source_key=? AND generation=?",
+                       (key, generation))
+
+
+def clear_vector_generations() -> None:
+    """Only for an explicit full rebuild, after the vector collection was dropped."""
+    with connect() as db:
+        db.execute("DELETE FROM vector_generations")
+        db.execute("DELETE FROM vector_retired_generations")
+
+
+def stale_source_counts(context_version: str, policy_version: str) -> dict:
+    """Per-record version check; one global "index current" flag cannot prove this."""
+    counts = {"tickets": 0, "stale_context_schema": 0, "stale_source_policy": 0, "missing_vector_hash": 0}
+    with connect() as db:
+        rows = db.execute("SELECT metadata_json FROM source_docs WHERE source_type='ticket'").fetchall()
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except ValueError:
+            metadata = {}
+        counts["tickets"] += 1
+        counts["stale_context_schema"] += (metadata.get("ticket_context") or {}).get("schema_version") != context_version
+        counts["stale_source_policy"] += metadata.get("source_policy_version") != policy_version
+        counts["missing_vector_hash"] += not metadata.get("vector_hash")
+    return counts
+
+
+def renew_lease(name: str, holder: str, seconds: int, progress: bool = False) -> bool:
+    """Extend only an unexpired lease this holder still owns.
+
+    Unlike claim_lease, an expired lease is never re-acquired here: once ownership
+    lapsed, another process may have written in between, so the old run must stop.
+    """
+    now = utc_now()
+    expires = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+    with connect() as db:
+        if progress:
+            cursor = db.execute("UPDATE leases SET expires_at=?,renewed_at=?,progress_at=? "
+                                "WHERE name=? AND holder=? AND expires_at>?",
+                                (expires, now, now, name, holder, now))
+        else:
+            cursor = db.execute("UPDATE leases SET expires_at=?,renewed_at=? "
+                                "WHERE name=? AND holder=? AND expires_at>?",
+                                (expires, now, name, holder, now))
+        return bool(cursor.rowcount)
+
+
+def lease_info(name: str) -> dict | None:
+    with connect() as db:
+        row = db.execute("SELECT name,holder,expires_at,acquired_at,renewed_at,progress_at,owner "
+                         "FROM leases WHERE name=?", (name,)).fetchone()
+    if not row:
+        return None
+    info = dict(row)
+    info["active"] = info["expires_at"] > utc_now()
+    return info
+
+
+def release_lease(name: str, holder: str) -> bool:
+    """Release only the caller's own lease; a replacement owner's lease is untouched."""
+    with connect() as db:
+        return bool(db.execute("DELETE FROM leases WHERE name=? AND holder=?", (name, holder)).rowcount)
 
 
 def lease_active(name: str) -> bool:

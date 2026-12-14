@@ -1,6 +1,6 @@
 # FalloutAssist: LangGraph supervisor with Jira and Salesforce specialists
 
-Implementation reviewed on **2026-10-20**. This document describes this checkout;
+Implementation reviewed on **2026-10-30**. This document describes this checkout;
 inspect the running process, saved settings and deployed revision before drawing
 conclusions about another environment. See the [SOP](SOP.md) for commands,
 troubleshooting, deployment and the coding-assistant handoff.
@@ -28,124 +28,83 @@ feedback links or live publishing.
 | [Storage](#what-is-stored) | Relational state, Chroma and evidence quality |
 | [Setup](#setup) | Authentication and connection configuration |
 | [Retrieval](#rovo-retrieval-and-composite-reranking) | Local/Rovo fusion and evidence-based reranking |
+| [OKF SOPs](docs/okf-sops.md) | Structured Markdown import/export, applicability and lifecycle checks using the existing LangChain stack |
+| [Automatic SOP conversion](docs/okf-sops.md#managed-knowledge-folder) | Dashboard uploads create procedures, retain originals, update index/log and index eligible content |
+| [OKF quickstart](docs/okf-quickstart.md) | 100-line structure summary and a 100-line runnable Python starter |
 | [Caches](#semantic-cache-for-ai-match-scores) | What Redis caches and what it does not cache |
 | [Source map](#source-map-for-a-coding-assistant) | Files to inspect for a particular change |
 | [Limits](#implemented-limits-and-open-constraints) | Memory, latency and deployment boundaries |
 
 ## System overview
 
-FalloutAssist supplies historical knowledge and proposed procedures. It does not
-perform remediation in Aria, Salesforce or other downstream systems.
-
 ```mermaid
 flowchart TD
-    J[Jira REST: current tickets and resolution comments]
-    I[Ingestion and source-quality assessment]
-    DB[(PostgreSQL or explicit SQLite)]
-    E[Hugging Face embeddings]
-    C[(Persistent Chroma index)]
-    M[Rovo MCP: matching issue keys]
-    F[FalloutAssist LangGraph investigation]
-    L[Azure OpenAI: reranking and grounded drafting]
-    R[(Optional Redis / RedisVL match scores)]
-    A[Rovo A2A: its own cited synthesis]
-    P[Preview, audit and optional scan comment]
-    K[Knowledge API: separate FA and Rovo proposals]
-    D[Future action agent: verifies and executes with its own tools]
-    J --> I --> DB
-    I --> E --> C
-    DB --> F
-    C --> F
-    J --> F
-    M --> F
-    F <--> L
-    L <--> R
-    F --> P
-    J --> A
-    M --> A
-    A <--> DB
-    F --> K
-    A --> K
-    K --> D
+  J[Jira REST: current ticket] --> H[Local history and SOP retrieval]
+  J --> O[Jira REST: related open tickets by exact references]
+  H --> M[Optional Rovo MCP search and Jira evidence hydration]
+  M --> R[Deduplicate, rank and assess evidence]
+  R --> D[Draft a source-backed suggestion or a review lead]
+  O --> D
+  D --> G[Evidence and safety gate]
+  G --> A[Save one FalloutAssist result and audit]
+  A --> P[Optional Jira comment]
 ```
 
-| Path | Retrieval and generation | External effect |
-| --- | --- | --- |
-| FalloutAssist preview / scan | `local`: local only. `rovo`: local top K + MCP top K by default, deduplicated and reranked together; insufficient combined evidence escalates to a source-validated A2A investigation | Manual preview does not post. A scan can publish through the final gated node |
-| Rovo agent preview | Jira REST loads the current ticket; MCP discovers history; Jira REST fetches validated evidence; Rovo A2A generates its own proposal, unless cached | Saves a preview; does not post Jira comments |
-| Knowledge job | LangGraph runs the FalloutAssist branch alongside a Rovo cache lookup; a cold Rovo miss schedules background refresh | Returns separate proposals and evidence; does not publish or execute fixes |
+Rovo MCP discovers historical Jira candidates. FalloutAssist's own model drafts
+the suggestion from fetched evidence. There is no separate Rovo agent, OAuth
+connection, second synthesis, agent-loading comment or delayed agent comment edit.
+Optional Salesforce specialists continue to provide read-only context.
 
-The diagram abbreviates cache use: Rovo history and synthesis caches are encrypted
-records in the application database, not Redis. MCP contributes retrieval keys;
-A2A contributes Rovo's own generated resolution. They are not interchangeable.
-
-This application runs in its own port and database configuration. The LangGraph
-supervisor coordinates the Jira historical-resolution specialist and an optional
-read-only Salesforce specialist through a shared specialist registry. Aria,
-Matrixx and Nokia can be added by implementing that contract and registering
-their specialist.
+Related open tickets are live context. They never qualify as human resolution
+evidence or enter the historical workaround candidate pool.
 
 ## Flow
 
-`Jira inflow -> load Jira context -> local semantic/lexical top K + MCP top K
--> merge/deduplicate/RRF/rerank/assess
--> sufficient: draft; insufficient: Rovo agent -> verify sources and claims
--> join read-only specialists -> supervisor -> evidence gate -> compose -> audit -> optional publish`
+1. Ingest resolved/closed Jira history and eligible SOPs. Preserve field/comment
+   provenance, human adoption, resolution versions and operational warnings.
+2. Read the current ticket through Jira REST. Structured fields supply business
+   context; a later timestamped Salesforce bot observation may correct a stale
+   error only for the same orchestration step and reporting bot account.
+3. Retrieve local semantic and lexical matches. With MCP enabled, the default is
+   local top K plus MCP top K, one deduplication/merge and one relevance assessment.
+   Disabling `rovo_mcp_always_search` restores local-first MCP fallback.
+4. In parallel, query Jira for accessible open SAC tickets sharing exact MSISDN,
+   BAN-CAN, Salesforce Order ID or explicit order-number references. Recheck each
+   returned record; exclude the current ticket and terminal statuses. Missing or
+   conflicting identifiers are not guessed.
+5. Draft one FalloutAssist proposal from eligible historical evidence. Insufficient
+   or contradictory evidence goes to human review. A status such as “already
+   cancelled” alone cannot authorize a corrective procedure.
+6. Apply the evidence gate, save the result and audit, then post/update the normal
+   8012 Jira suggestion only when publishing is enabled and dry-run is off.
 
-The graph uses explicit conditional edges for retrieval mode and evidence quality. See
-[Retrieval routing](docs/retrieval-routing.md) for the compiled graph map, decision
-rule, time budgets, review-only behavior and regression checks. The Rovo agent is skipped
-when combined evidence passes the real reranker and conflict checks. Settings can
-turn off `rovo_mcp_always_search` to restore local-first MCP fallback. Medium
-evidence remains Medium during fallback errors, with manual review separate from
-the confidence rating; better supported evidence can increase it to High.
-The separate Rovo preview and knowledge-proposal branch remain
-independent; explicit local-only previews never call either Rovo integration.
-
-The Jira specialist is a LangChain `create_agent` with one bounded tool for reading
-selected historical resolutions. The Salesforce specialist is a LangChain agent
-whose tool can only query allowlisted objects, fields, and lookup columns. The
-graph owns routing, parallel investigation, evidence synthesis, and the publish
-gate. Specialists cannot post Jira comments or write to Salesforce. Approved Jira
-rules are matched deterministically and require admin review before they can
-produce a high quality suggestion.
+Dashboard ticket reviews and scans use a durable background queue. The browser
+polls for one result. `/api/preview` and downstream knowledge jobs remain read-only.
+See [retrieval routing](docs/retrieval-routing.md).
 
 ## Downstream knowledge routing API
 
-See the grouped [FalloutAssist API guide](docs/api-reference.md), live Swagger
-at `/docs`, and the downloadable schema at `/openapi.json`. The guide includes
-ingestion totals/new/updated counts, incremental/full ingestion, all settings,
-top K, schedules, JQL updates, service authentication and supporting APIs.
+Generate a named **FalloutAssist API key** in Configurations. Send
+`Authorization: Bearer <key>` to submit a read-only job:
 
-The read-only `POST /api/knowledge/jobs` endpoint accepts a Jira `issue_key` and
-optional `source_keys` (up to five). It returns HTTP 202 with a `job_id` and
-`status_url`. The FalloutAssist suggestion and a reusable Rovo knowledge lookup
-run concurrently. A cache hit returns the stored Rovo synthesis with its source
-citations. On a cache miss, the API returns the FalloutAssist result as `partial`
-and schedules Rovo discovery and synthesis in a separate background worker; poll
-the same `status_url` to see the Rovo proposal once it has been stored. Successful
-Rovo syntheses are encrypted and reused for 24 hours for matching site, failure
-step, error, order type, order reason, and release. Manual `source_keys` continue
-to use the direct Rovo path. The package includes source citations, evidence,
-confidence, retrieval metadata, and checks the downstream agent must perform.
-FalloutAssist does not execute the suggested actions. Knowledge jobs use a
-bounded persistent single-worker queue; Rovo refreshes use their own bounded
-persistent queue and resume after application startup. The FalloutAssist branch
-still follows `JIRA_HISTORY_BACKEND`; when it is set to `rovo`, that branch also
-uses MCP retrieval and its own response time can include Atlassian latency.
+```http
+POST /api/knowledge/jobs
+Content-Type: application/json
 
-For service-to-service access, open **Configurations > FalloutAssist API**,
-enter a descriptive key name, then select **Generate key**. The app stores the
-key immediately and displays it once; **Copy key** copies and hides it. The
-screen lists the created/active totals, key names, short prefixes, creation time,
-last use and revocation state. Multiple named keys can remain active, and each
-can be revoked independently. The full key is never shown again; the app stores
-a one-way verifier and metadata. Alternatively, a legacy
-`KNOWLEDGE_ROUTER_API_KEY` remains accepted. Send `Authorization: Bearer <key>`
-on service requests. The dashboard has no account login; agent job endpoints
-require a bearer key. The
-queue accepts at most ten waiting or running jobs; duplicate requests for the
-same issue and source keys share the existing queued job.
+{"issue_key":"SAC-12345"}
+```
+
+Poll the returned `status_url`. The package has schema version `2.0`, one
+`proposals.falloutassist` object, source IDs/URLs, retrieval-route decisions,
+confidence, `review_required`, and `context_summary.related_open_tickets`.
+`ready` means processing finished; it does not approve execution.
+`execution_guidance.may_execute` remains false. The consumer supplies its own
+authorized action tools and applicability checks.
+
+The persistent knowledge queue admits ten active jobs. Historical-source keys for
+an independent synthesis are no longer accepted. Existing job IDs remain readable
+through an upgrade adapter, which returns only the FalloutAssist proposal.
+See [Swagger](/docs) and the [API reference](docs/api-reference.md).
 
 ## What is stored
 
@@ -264,157 +223,81 @@ databases are used; application data and Jira publishing are not touched.
 
 ## Setup
 
-### Rovo's own resolution via A2A
+Use Python 3.11 or later, PostgreSQL for shared storage, a configured chat model,
+and the configured local or Azure embedding model. Redis with vector-search support
+is optional when semantic caching uses the database backend.
 
-The **Rovo agent** tab connects to Atlassian Rovo's A2A 0.3 gateway. This is separate
-from the existing Rovo MCP semantic search. The app discovers the agent card and its
-advertised client-registration endpoint, registers a public OAuth client, and uses
-PKCE to connect an administrator's Atlassian account. OAuth state and credentials
-are encrypted in `integration_secrets` with the existing session-derived encryption
-key; preserve `SESSION_SECRET` during upgrades and database migration.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
 
-1. An organization administrator enables **Atlassian Administration > Rovo >
-   Agent2Agent > Enable A2A connections**. Rovo and AI access must be enabled for the
-   account/site as well.
-2. Open FalloutAssist using HTTPS, or establish a localhost tunnel from the workstation:
-   `ssh -N -L 18012:127.0.0.1:8012 prodapt-server`. Keep it running and open
-   `http://127.0.0.1:18012`. FalloutAssist has no sign-in screen; complete Atlassian
-   OAuth in the same browser. The normal LAN HTTP URL cannot be used as an OAuth
-   callback by this integration.
-   For production HTTPS, set `ROVO_PUBLIC_BASE_URL` to the exact browser origin
-   and configure a browser-trusted certificate directly in Uvicorn or at the
-   reverse proxy. Session cookies become Secure automatically for that origin.
-   See `SOP.md` for direct-IP and proxy setups.
-3. Select **Rovo agent > Connect Atlassian account**, then complete Atlassian sign-in
-   and consent in the same browser. Do not create a client manually in the developer
-   console or paste API tokens: A2A uses dynamic client registration and OAuth.
-4. Enter the current Jira key and optionally up to five historical keys. Leaving the
-   historical list blank uses Rovo MCP search to find candidate Jira keys. The app
-   fetches usable resolution comments and asks Rovo to produce its own cited procedure.
+Set `DATABASE_BACKEND`, `DATABASE_URL` and a strong `SESSION_SECRET` in `.env`.
+Use `DATABASE_BACKEND=sqlite` for an isolated local installation. Set
+`APP_PUBLIC_BASE_URL` for the public HTTPS origin and `SESSION_COOKIE_SECURE=true`
+for HTTPS-only cookies. The former public-origin variable is read only as a cookie
+security compatibility alias during upgrades.
 
-The consent scopes are `read:me`, `offline_access`, and `full_access:chat:rovo`.
-Atlassian's Rovo scope includes wider agent capabilities; the app sends a narrow
-read-only review request. Anyone who can reach the dashboard can initiate a preview
-after connecting an Atlassian account, and these requests are currently manual
-previews, outside the scheduled suggestion/publishing workflow.
-An A2A answer remains a proposal requiring evidence review, not a verified fix.
-No A2A preview is posted to Jira or converted into a source-resolution record.
-Partial/interrupted streams and responses lacking a completed task are rejected.
-Disconnect removes the connection from this app; revoke upstream access in the
-Atlassian account's connected-app settings if required.
+Start the web app and scheduler in separate terminals:
 
-Official references: [authentication](https://developer.atlassian.com/cloud/rovo-a2a/authentication/),
-[organization enablement](https://developer.atlassian.com/cloud/rovo-a2a/admin-controls/),
-and [streaming verification](https://developer.atlassian.com/cloud/rovo-a2a/end-to-end-testing/).
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn falloutassist_next.web:app --host 127.0.0.1 --port 8012
+.\.venv\Scripts\python.exe worker.py
+```
+### Accounts and sign-in
 
-Use Python 3.11 or 3.12. From this directory:
+The dashboard requires sign-in. On the first visit with no accounts, the page asks
+for the first admin; alternatively set `FALLOUTASSIST_ADMIN_USERNAME` and
+`FALLOUTASSIST_ADMIN_PASSWORD` before the first start. Passwords only need 4 to 128
+characters (no complexity rules, by request); they are stored as salted PBKDF2
+hashes, and 10 wrong passwords lock an account for 15 minutes. Roles:
+**viewer** reads monitoring, tracing, evals, the activity log and uses the read-only
+chat; **admin** can also run previews, scans and ingestion, clear and re-ingest,
+and change settings, connections, API keys and users (**Users & access**). Every
+browser write still needs the session CSRF token; service calls keep using API keys.
 
-1. Install `requirements.txt` in a fresh virtual environment.
-2. Copy `.env.example` to `.env` and set `DATABASE_URL` for PostgreSQL and a
-   long random `SESSION_SECRET`. The
-   database must already exist, and the application user needs schema create and
-   read/write privileges. Set `DATABASE_BACKEND=sqlite` only for a local fallback.
-   The backend never switches automatically during a database outage; this keeps
-   audit and publication state in one authoritative database. `SESSION_SECRET`
-   protects CSRF/OAuth browser state and encrypted integration settings; it is not
-   a FalloutAssist login password.
-3. The dashboard has no interactive FalloutAssist login. Anyone who can reach its
-   network listener can use dashboard controls. Keep local runs on loopback and
-   restrict server access through a trusted network gateway or firewall. Jira,
-   Atlassian and downstream-agent credentials remain separate integrations.
-4. Optionally import existing feedback and rules once:
-   `python migrate_legacy.py --from <path-to-old-project>`. Imported rules are
-   drafts because failure parsing has changed; review and approve them in the
-   new dashboard. Historical Jira resolutions are rebuilt by ingestion.
-   If you already used this new application with SQLite, run
-   `python migrate_sqlite_to_postgres.py` after setting `DATABASE_URL` to copy
-   that application state into an empty PostgreSQL database. Then set
-   `DATABASE_BACKEND=postgres` in `.env` before starting the API or worker.
-5. From this application directory, start the local app with
-   `.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8012 --workers 1 --access-log`.
-   Open the dashboard and configure Jira, Azure OpenAI, feedback signing, and optionally Rovo and
-   Langfuse in **Settings → Connections**. Set both JQLs for resolved history
-   and active inflow. The embedding model downloads on first use unless already
-   cached. If Jira has feedback or suggested-workaround custom fields, enter
-   their IDs here. For MCP search, enter a cloud ID, email, and **Atlassian MCP V2**
-   API token (stored as `ROVO_API_TOKEN`) with `search:rovo:agent-interface`.
-   The A2A history path also attempts `searchJiraIssuesUsingJql`, which requires
-   the applicable `search:jira:agent-interface` permission. Your Atlassian admin
-   must allow token auth. This token is separate from Rovo Dev and A2A OAuth.
-   Select **Local only** if Rovo is unavailable. Secret values are encrypted
-   in the application database using a key derived from `SESSION_SECRET`, never
-   returned to the browser, and omitted from audit events. Preserve that secret
-   when migrating the database, or saved credentials cannot be decrypted.
-   Existing operational `.env` values continue as fallback until overridden in
-   the UI.
-6. Start a separate worker: `python worker.py --loop`. Use `--once` for a single
-   ingestion and scan pass. You can also trigger both from the dashboard.
+### Clear and re-ingest Jira history
 
-The dashboard at `/` shows source quality, Jira operations, suggestion
-investigations, feedback, rules, settings, connections (including Rovo and
-Salesforce), workaround versions, specialist findings, and audit events. The
-**Workaround Library** groups suggestions by order reason, failed step, and
-error. Expanding a pattern shows current and previous procedure versions, release
-labels, resolution dates, and evidence tickets. A newly observed procedure
-becomes current even when an older version had strong feedback; repeated identical
-procedures add evidence to the existing version. The **Jira operations** tab
-keeps the legacy operator actions:
-configure ingestion and scan frequencies, run an incremental sync, run the Jira
-commenting scan, or perform a confirmed full re-ingest. A full re-ingest rebuilds
-the Chroma vector collection from all issues matching the configured history
-JQL. Configure historical retrieval top K, Jira deep-review top K, model
-temperature, reranking weights, thresholds, connections, and publishing there.
-Changing the embedding model requires a full vector rebuild. A signed
-Jira feedback link displays a confirmation page and requires a logged-in user;
-opening the link alone never submits a vote.
+**Knowledge & ingestion > Clear and re-ingest** (or `POST /api/ingest/reset` with
+`{"confirm": "CLEAR"}`) first checks that the saved history JQL returns tickets, then
+removes all ingested Jira tickets and their vectors and runs a full ingest. Uploaded
+documents, feedback, workaround versions and outcomes are kept.
 
-Jira and Rovo HTTPS connections use the operating system's certificate store by
-default. For a company certificate authority, set **Settings → Connections →
-Network and TLS → Custom CA bundle file path** to an existing PEM CA bundle.
-This controls certificate validation; it does not configure an HTTP proxy.
+In Configurations, save Jira URL/email/API token, AI connections, embedding model,
+and feedback signing secret. In ingestion settings, save the historical and inflow
+JQL and preview their scope before running. Do not reuse an embedding collection
+with a different embedding model; plan a rebuild when changing models.
+
+For optional Rovo MCP search, choose **Local history with Rovo MCP** and save the
+Atlassian site/cloud ID, token owner's email and Atlassian MCP V2 token with the
+required read/search permissions. This is a search connection; the application has
+no agent OAuth flow. Organization token policies and Jira permissions still apply.
+
+Publishing defaults off. Configure a reachable `public_base_url` and
+`FEEDBACK_SECRET`, then explicitly enable publishing and disable dry-run when ready.
+The open dashboard retains browser CSRF protection; service calls use named API keys.
+See [SOP](SOP.md) for backup, deployment, recovery and verification.
 
 ## Rovo retrieval and composite reranking
 
-The main graph starts with local vector plus PostgreSQL/SQLite full-text retrieval,
-then uses the real reranker and applicability/evidence checks. Sufficient local
-evidence skips both Rovo integrations. Otherwise MCP runs; reciprocal rank fusion
-(RRF) merges its verified Jira evidence with useful local candidates before another
-assessment. If combined evidence remains insufficient, a bounded Rovo-agent
-investigation supplies structured claims for independent source verification.
+Local search combines semantic retrieval with lexical search and bounded domain
+ranking. The PostgreSQL backend uses full-text search; SQLite uses FTS/BM25. RRF
+combines retrieval ranks. The 8010-compatible failure score uses 65% error and 35%
+failed step when both are present, with configured bounded order-context, keyword
+and feedback adjustments. Real AI relevance and source quality are separate checks.
 
-The fused pool is scored for failed step, error/code, context and resolution before
-the final top K is selected using retrieval, LLM and feedback weights. Errors,
-timeouts and unavailable services remain distinct from successful empty/weak
-searches in the persisted route. MCP rank never supplies a fabricated vector score;
-the gate requires source traceability, applicable actionable evidence and real
-reranker support. Exhausted fallbacks, unsupported actions and conflicting
-procedures return review-only results. See [the routing decision rule](docs/retrieval-routing.md).
+MCP retrieves Jira keys; Jira REST hydrates and validates their resolution comments.
+The graph retains useful local results through remote errors/timeouts. With default
+combined retrieval, results are deduplicated, reranked and assessed once. In
+local-first mode, sufficient local evidence skips MCP. There are no agent fallback
+nodes. Weak, missing, unsupported or conflicting evidence produces review guidance.
 
-Human votes are aggregated per historical source, workaround version, and
-normalized failure using a Beta(2,2) prior, so a small number of votes stays
-close to neutral. Votes on superseded versions do not affect the current
-procedure. Verified automated success/failure outcomes are recorded against a
-specific version through the admin outcome API and displayed in the library.
-As those verified outcomes accumulate, their share of the configured outcome
-evidence signal grows relative to human votes. The default composite is
-`25% retrieval rank + 50% LLM relevance + 25% human and automated outcome evidence`.
-Weights are configurable in the dashboard and must sum to 100%; the Jira review
-top K prioritizes evidence eligibility, then composite rank within each eligibility
-group. Candidate component scores, eligibility reasons and
-LLM rationale are saved with the investigation and shown in its detail view.
-Suggestion reviews show the selected top tickets as clickable Jira IDs with
-their composite match percentages. New comment drafts include the same ticket
-IDs and match percentages beside a separate High/Medium/Low overall confidence.
-The percentage ranks a historical match; it is not the probability a fix will
-work. Missing scores are shown as not recorded, and approved rules do not receive
-an invented ticket match percentage. Existing comments are changed only when a
-subsequent publishing scan processes the issue and produces a changed comment body.
-
-LLM reranking only orders candidates; the evidence quality gate still controls
-whether a suggestion can be high confidence. If the reranker call fails, the
-workflow records that failure and falls back to neutral LLM scores, leaving the
-retrieval and human ranking available. Reranker scores are relative ranking
-signals, not probabilities that a workaround is correct.
+Live related-ticket lookup runs beside history retrieval. Its settings are
+`related_ticket_lookup_enabled`, `related_ticket_timeout_seconds` and
+`related_ticket_limit`. It uses bounded Jira searches followed by exact identifier
+checks. Results reflect current visibility and query limits, not a full population
+count. Shared references do not establish a common cause or dependency.
 
 ## Semantic cache for AI match scores
 
@@ -492,11 +375,21 @@ setting, not a permanent restriction or a statement about a remote server. Legac
 8010 deployments may exist separately; verify their process and settings before
 operating them. Use the 8012 dashboard controls to enable or disable publishing. A ticket scan posts only
 when publishing is enabled and preview-only is off; both settings start in preview mode.
-Manual previews never post comments. LangChain comments use the `FA-LANGCHAIN-8012` marker and are kept separate from legacy
+Scans can post high, medium and low confidence results, each with human-review
+warnings. If evidence does not support a fix, the comment provides a review notice
+and available context instead. A change to the pipeline version causes matching
+inflow tickets to be reassessed on a subsequent scan.
+The synchronous `/api/preview` route never posts comments. LangChain comments use the `FA-LANGCHAIN-8012` marker and are kept separate from legacy
 `FA-SUGGESTION` comments. If 8012 publishing is enabled later, configure a
 reachable `public_base_url` and feedback secret first. The local audit records a
 publish intent before the Jira API call and the resulting comment ID after
 success. Use the dashboard's audit verification action to check the hash chain.
+
+Dashboard searches and scans queue one FalloutAssist investigation. The worker
+uses the configured local/MCP graph and publishes at most its normal suggestion
+comment. Jobs resume after restart; one worker processes at most 100 active review
+jobs, retaining finished queue records for seven days. Saved investigations keep
+their existing retention. The API returns `review_status` and `result`.
 
 The supervisor currently routes Jira suggestions and an optional Salesforce
 read-only specialist. Register new specialists through
@@ -521,13 +414,12 @@ All paths below are relative to this application directory.
 | `worker.py`, `falloutassist_next/service.py` | Separate scheduler process, ingestion/scan leases and scan deduplication |
 | `falloutassist_next/plugins.py` | Jira REST client, resolution-comment selection, ingestion, local/MCP fusion and publisher |
 | `falloutassist_next/history.py` | Failure parsing, Hugging Face embeddings, Chroma and lexical recall |
+| `falloutassist_next/related_tickets.py` | Exact-reference, read-only open SAC ticket lookup |
 | `falloutassist_next/rovo.py` | MCP search adapter used by the main FalloutAssist retrieval path |
 | `falloutassist_next/workflow.py` | Investigation LangGraph, supervisor, quality gate, comment composition and optional publishing |
 | `falloutassist_next/agent.py`, `jira_specialist.py`, `quality.py` | Grounded Jira generation, applicability and action-evidence checks |
 | `falloutassist_next/reranker.py`, `semantic_cache.py`, `redis_cache.py` | Composite relevance scoring, conservative cache reuse and RedisVL backend |
-| `falloutassist_next/rovo_history.py` | A2A-specific SAC history discovery, scope validation, evidence fetch and five-minute cache |
-| `falloutassist_next/rovo_a2a.py` | OAuth/PKCE, streaming A2A synthesis, manual preview lease and 24-hour synthesis cache |
-| `falloutassist_next/knowledge_router.py` | Separate knowledge graph, persistent job/refresh queues and downstream package assembly |
+| `falloutassist_next/knowledge_router.py` | Single-proposal knowledge graph, persistent job queue and downstream package assembly |
 | `falloutassist_next/documents.py`, `synthesis.py` | Uploaded SOP/document indexing and version-specific procedure rewrites |
 | `falloutassist_next/specialist_registry.py`, `specialists.py`, `salesforce.py` | Specialist manifests and optional read-only Salesforce investigation |
 | `tests/` | Existing isolated unit tests; select relevant files for a change |
@@ -608,69 +500,96 @@ have no effect until the right saved connection and process environment are chec
 
 ### Cache responsibilities
 
-| Cache | Storage / lifetime | Reuses |
-| --- | --- | --- |
-| AI relevance scores | RedisVL or selected application DB; default 60 minutes, 1000 entries | Reranker scores for guarded query/evidence/model scope; not final comments |
-| Version procedure rewrite | Application DB; validity checked against evidence, model and prompt | AI-written rendering of one workaround version |
-| Rovo historical evidence | Encrypted `integration_secrets`; valid for 300 seconds | Up to five selected historical sources for matching failure context |
-| Rovo A2A synthesis | Encrypted `integration_secrets`; valid for 24 hours | Prior Rovo text and evidence for matching context and connection generation |
-| Loaded embeddings / Chroma client | Process-local LRU, up to two model entries each | Model/client objects, not remote Rovo answers |
+| Cache/state | Purpose |
+|---|---|
+| Reranker semantic cache in Redis or database | Reuse compatible relevance assessments under version/context checks |
+| Process-local embedding and Chroma clients | Reuse model/client objects; not a process memory cap |
+| Persisted source documents and workaround versions | Historical evidence, provenance and feedback lineage |
+| Encrypted knowledge job records | Durable downstream request status and one FalloutAssist package |
 
-Rovo cache identity includes site, Jira email, Rovo cloud ID, failed step, error,
-order type, order reason and release. A synthesis cache hit does not regenerate
-Rovo's text or re-fetch historical comments; its current-issue metadata is rebound.
-Treat it as historical knowledge, check its age and evidence, and do not interpret
-reuse as a fresh Rovo review of every detail in a different ticket.
-
-`storage.save_integration_secret()` performs write-triggered retention cleanup:
-pending OAuth state after 15 minutes, history records after one hour, synthesis
-records after 24 hours, refresh state after seven days, and jobs after 30 days.
-These retention thresholds differ from lookup-validity TTLs. They are not a
-maximum database-size guarantee.
+There is no agent-history or synthesis cache in the active retrieval path. Saved
+legacy integration rows are inert and are not used to establish connections.
 
 ## Implemented limits and open constraints
 
-- A2A history discovery requests up to 30 candidates per exact-JQL and semantic
-  search, merges/deduplicates those lists, and returns at most five usable SAC
-  Resolved/Closed sources. Its history fetch uses batches of four.
-  Main FalloutAssist MCP retrieval is a different path and can fetch with eight
-  threads; the A2A limits do not constrain every app operation.
-- A shared preview lease lasts 360 seconds. Stream processing checks a
-  four-minute elapsed limit, caps received line text at 512,000 characters and
-  keeps at most 40,000 output characters. These application checks are not a
-  global process-memory cap or a complete HTTP-body-size limit.
-- Knowledge jobs admit at most ten queued/running items. Rovo refreshes admit
-  at most 50. Each executor has one worker **per process**. Queue locks and
-  dispatch state are process-local; do not assume a distributed task broker or
-  safe multi-process queue dispatch. Start with one API process and verify any
-  scaling change against restart/recovery behavior.
-- Cache-first knowledge routing removes cold A2A work from the automatic Rovo
-  branch's response path. Manual A2A previews and jobs with explicit historical
-  keys can still wait for Rovo. In the normal FalloutAssist branch, MCP discovery
-  and remote ticket evidence share `rovo_retrieval_budget_seconds` (default eight;
-  configurable from one to 60 in Settings). If the combined evidence is still
-  insufficient, the main graph escalates once to its bounded A2A fallback. A shared per-process executor admits at most
-  eight remote operations with no queued backlog. Timed-out calls can continue
-  occupying a slot until their HTTP operations finish. The budget does not bound
-  the separate manual A2A preview. Main investigations have separate stage and
-  total deadlines; worker threads may outlive the caller until their transport
-  returns. No production latency or memory SLA is established.
-- Embeddings, Chroma, ingestion, uploads and concurrent API work can still exhaust
-  memory. Lower observed latency is not evidence of OOM safety. See the SOP's
-  memory procedure before increasing worker counts or workload.
-- Source changes can occur inside the Rovo synthesis reuse window. Cache identity
-  does not hash every historical comment on each hit. Prompt changes do not
-  automatically appear in that cache key either; plan invalidation explicitly.
-- The separate manual A2A preview requests 8010-style headings but remains free-form text.
-  A compact, validated Rovo-to-Jira comment formatter is not implemented; the
-  preview does not post comments. The main graph's new A2A fallback instead requires
-  structured, source-validated actions and passes through the normal final gate.
-  Full evidence and proposals remain
-  available for review and downstream knowledge use.
-- `migrate_sqlite_to_postgres.py` has an explicit table allowlist. It currently
-  omits workaround pattern/version/evidence/outcome and semantic-cache tables.
-  Do not use it as an assumed complete migration of a populated modern instance;
-  reconcile schema/table coverage and verify a restore before switching databases.
+- Review and knowledge queues are bounded and persistent. They do not impose an
+  overall process RSS cap; measure model, vector-index and concurrent request memory.
+- MCP discovery has a bounded candidate pool and can return fewer than requested.
+- Live related-ticket search is limited by Jira visibility, a candidate bound and
+  an execution deadline. An unavailable lookup is not reported as zero open tickets.
+- Human-recorded actions and repeated adoption are evidence of recorded actions;
+  Jira closure alone does not verify downstream system success.
+- Current approved SOPs, applicability and version conflicts take precedence over
+  simple occurrence counts. Workaround frequency is not a success probability.
+- No live accuracy percentage is claimed without a reviewed evaluation set.
+- Existing historical sources need a refresh to adopt the stale-error parser fix.
+  Agent removal and live lookup do not require clearing the corpus.
+- Deploy only after explicit user confirmation. Preserve historical audit records,
+  source provenance, feedback, configuration secrets and existing 8012 comment IDs.
+# GPT-6.1 Terra chat setup
 
-For changes, validation choices and operational procedures, continue with the
-[SOP](SOP.md#10-coding-assistant-handoff).
+For an Azure deployment, in **Settings and configurations → AI service** select
+**Azure GPT-6.1 Terra (Responses API)** and enter the HTTPS Azure resource origin,
+the resource API key, the exact Azure deployment name and a reasoning effort.
+The app calls the Azure v1 Responses endpoint using the deployment name. These
+settings are separate from the existing Azure chat/embedding credentials. The
+Azure resource must actually provide Terra and the Responses API; configuring a
+name alone cannot create or validate a deployment. The existing Azure chat mode
+remains active until you save a different provider.
+
+In **Settings and configurations → AI service**, select **OpenAI Responses API**,
+choose **GPT-6.1 Terra**, select a reasoning effort and enter an OpenAI API key,
+then save connections. The OpenAI project must have billing and model access.
+This sends ticket context and retrieved evidence to OpenAI; use it only when your
+organisation authorises that provider and data transfer. The key is stored as
+an encrypted secret and is never returned by the settings API. Do not paste it
+into documentation or source control.
+
+Terra uses LangChain's Responses API for structured outputs and tool calls. The
+default effort is `medium`; `none`, `low`, `high`, `xhigh` and `max` are also
+available. Higher reasoning can increase latency and token use. Temperature is
+sent only with `none`; other reasoning levels omit it. OpenAI response storage is
+disabled (`store=false`). Existing Azure chat remains the default. Azure endpoint,
+deployment and API version remain configured separately; this option does not
+claim Terra is available in your Azure resource. Embeddings retain their current
+provider and model, so changing the chat model does not require re-ingestion.
+
+Update dependencies in the application virtual environment with
+`python -m pip install -r requirements.txt` before running this version. Verify
+quality, latency and costs with representative tickets before production use.
+See [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+and [GPT-6 parameter guidance](https://developers.openai.com/api/docs/guides/latest-model).
+# Salesforce read-only lookup setup
+
+The Salesforce specialist builds bounded SOQL queries from an allowlist of
+objects and fields; the agent cannot run arbitrary SOQL or change records.
+Install dependencies with `python -m pip install -r requirements.txt`.
+In **Settings and configurations → Salesforce lookup**, choose **Salesforce
+CLI login** and enter the alias or username of an org already authorised to
+the OS account running the app. The CLI (`sf`) must be installed and on that
+account's PATH. Local CLI authentication does not automatically transfer to a
+server or container. The app obtains the instance URL and refreshed access
+token from CLI JSON in memory and uses Simple Salesforce for the query; it
+does not print the token. Alternatively, the existing saved-token mode uses
+the configured HTTPS instance URL and access token. Salesforce permissions and
+field visibility of the authenticated user still apply. Review data-sharing
+requirements before allowing model processing of retrieved records.
+
+Automatic Salesforce lookup is paused pending an approval workflow. A configured
+specialist reports `approval_required` and does not execute queries. The
+programmatic tool-calling approval workflow is not yet implemented.
+# Agent chat
+
+The **Agent chat** tab accepts a Jira ticket key and uses a LangChain agent tool
+to start the existing read-only review. The resulting job uses the configured
+local/Rovo retrieval, evidence gate, and related open-ticket lookup. The chat
+shows the gated suggestion and available related tickets. It does not publish
+comments. Chat history is kept in the browser for the current page; follow-up
+messages redisplay the last review rather than generating a free-form answer.
+Ask "show inflow tickets" to list up to ten issues from the saved Jira inflow
+JQL and select one for review. The saved JQL determines their order; use
+`ORDER BY created DESC` in that filter if newest-created tickets should appear first.
+If the chat model cannot route the request, the app starts the same read-only
+review directly. Salesforce automatic queries are paused pending a separate
+human-approval flow; NSL MCP is not implemented.
+

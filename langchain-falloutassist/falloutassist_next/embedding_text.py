@@ -3,6 +3,41 @@
 from __future__ import annotations
 
 
+class TiktokenOffsets:
+    """Small tokenizer adapter exposing offsets for Azure OpenAI inputs."""
+
+    def __init__(self, model: str):
+        import tiktoken
+        self.encoding = tiktoken.encoding_for_model(model)
+
+    def _tokens(self, text: str) -> tuple[list[int], list[tuple[int, int]]]:
+        tokens = self.encoding.encode(text, disallowed_special=())
+        raw = [self.encoding.decode_single_token_bytes(token) for token in tokens]
+        byte_boundaries = [0]
+        for part in raw:
+            byte_boundaries.append(byte_boundaries[-1] + len(part))
+        char_to_byte = [0]
+        for char in text:
+            char_to_byte.append(char_to_byte[-1] + len(char.encode("utf-8")))
+        def char_offset(byte_offset: int, right: bool) -> int:
+            import bisect
+            index = bisect.bisect_left(char_to_byte, byte_offset)
+            if index < len(char_to_byte) and char_to_byte[index] == byte_offset:
+                return index
+            return min(index, len(text)) if right else max(0, index - 1)
+        offsets = [(char_offset(start, False), char_offset(end, True))
+                   for start, end in zip(byte_boundaries, byte_boundaries[1:])]
+        return tokens, offsets
+
+    def __call__(self, text: str, **_: object) -> dict:
+        _, offsets = self._tokens(text)
+        return {"offset_mapping": offsets}
+
+    def encode(self, text: str, **_: object) -> list[int]:
+        tokens, _ = self._tokens(text)
+        return tokens
+
+
 class EmbeddingWindow:
     def __init__(self, tokenizer, limit: int):
         self.tokenizer = tokenizer

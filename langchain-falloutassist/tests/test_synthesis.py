@@ -193,6 +193,7 @@ class PersistenceTests(unittest.TestCase):
             from fastapi.testclient import TestClient
             from falloutassist_next import web
         web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+        web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
         try:
             with TestClient(web.app) as client, patch.object(synthesis, "prepare_synthesis") as generate:
                 response = client.get(f"/api/workaround-versions/{saved['id']}")
@@ -237,6 +238,7 @@ class PersistenceTests(unittest.TestCase):
             from fastapi.testclient import TestClient
             from falloutassist_next import web
         web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+        web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
         try:
             with TestClient(web.app) as client:
                 csrf = client.get("/api/session").json()["csrf"]

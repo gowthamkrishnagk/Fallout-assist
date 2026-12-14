@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from falloutassist_next import documents, plugins, storage
+from falloutassist_next import documents, plugins, storage, sop_bundle
 from falloutassist_next.history import HistoryIndex
 
 TEXT = b"Failed Step: Suspend insurance\nError: HTTP 409: account exists\nSolution applied: Update the enrollment ID in Salesforce; Retry the failed step."
@@ -71,6 +71,7 @@ class DocumentTests(unittest.TestCase):
         path = Path(temporary.name) / "documents.sqlite3"
         for item in (patch.object(storage, "database_backend", return_value="sqlite"),
                      patch.object(storage, "connect", side_effect=lambda: original_connect(path)),
+                     patch.object(sop_bundle, "root", return_value=Path(temporary.name) / "knowledge"),
                      patch.object(documents, "HistoryIndex")):
             value = item.start()
             self.addCleanup(item.stop)
@@ -151,13 +152,14 @@ class DocumentTests(unittest.TestCase):
         self.assertTrue(all(storage.source_tier("doc", key) != "high"
                             for key in storage.all_document_keys("doc")))
 
-    def test_document_api_is_open_but_mutations_require_csrf(self):
+    def test_document_api_needs_sign_in_and_mutations_require_csrf(self):
         with patch.dict(os.environ, {"SESSION_SECRET": "isolated-document-test-key"}):
             from fastapi.testclient import TestClient
             from falloutassist_next import web
             with TestClient(web.app) as client:
-                self.assertEqual(client.get("/api/documents").status_code, 200)
+                self.assertEqual(client.get("/api/documents").status_code, 401)  # sign-in required
                 web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+                web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
                 try:
                     self.assertEqual(client.post("/api/documents", files={"file": ("sop.txt", TEXT)}).status_code, 403)
                     csrf = {"x-csrf-token": client.get("/api/session").json()["csrf"]}
@@ -175,10 +177,12 @@ class DocumentTests(unittest.TestCase):
     def test_dashboard_shows_configured_deployment_without_connection_secrets(self):
         from falloutassist_next import web
         with patch.object(web, "config_value", side_effect=lambda key: {
-            "AZURE_OPENAI_CHAT_DEPLOYMENT": "team-model-deployment", "EMBEDDING_MODEL": "embedding-model"}[key]), \
+            "AZURE_OPENAI_CHAT_DEPLOYMENT": "team-model-deployment", "EMBEDDING_MODEL": "embedding-model",
+            "CHAT_PROVIDER": "azure", "OPENAI_CHAT_MODEL": "gpt-6.1-terra", "AZURE_RESPONSES_DEPLOYMENT": ""}.get(key, "")), \
                 patch.object(web.specialist_registry, "catalog", return_value=[]):
             result = web.dashboard({"email": "tester"})
-        self.assertEqual(result["models"], {"chat_deployment": "team-model-deployment", "embedding": "embedding-model"})
+        self.assertEqual(result["models"], {"chat_deployment": "team-model-deployment", "embedding": "embedding-model",
+                                            "chat_provider": "azure", "chat_model": "gpt-6.1-terra", "azure_responses_deployment": ""})
         self.assertNotIn("API_KEY", str(result))
 
 

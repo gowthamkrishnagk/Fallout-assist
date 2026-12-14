@@ -1,3 +1,5 @@
+> Historical snapshot: this guide describes retired agent functionality.
+
 # FalloutAssist demo guide — business and technical audience
 
 Prepared 22 October 2026 from source review and a read-only production inspection. Suggested agenda: 20 minutes. Exact settings/counts below are the 14:41 IST snapshot; recheck the UI before presenting. Detailed evidence and improvement priorities: [Architecture audit](architecture-audit-2026-10-22.md).
@@ -184,11 +186,11 @@ Reciprocal Rank Fusion combines ranked lists without assuming their raw scores u
 
 **28. How does reranking differ from retrieval?**
 
-Retrieval finds a bounded candidate pool. The application's structured LLM reranker compares failure, error, context and resolution evidence for those candidates. The workflow then combines retrieval rank, LLM relevance and feedback/outcome evidence; the evidence gate separately decides whether the result is supportable.
+Retrieval finds a bounded candidate pool. The application's structured LLM reranker compares failure, error, context and resolution evidence. Candidate order follows the step/error rank and bounded adjustments, while the evidence gate checks whether a result is supportable.
 
 **29. What are the ranking weights?**
 
-The deployed composite weights are 25% retrieval, 50% LLM relevance and 25% feedback/outcome evidence. Sparse feedback is shrunk toward a neutral prior. These weights and routing thresholds are configurable and need calibration; their sum is not a success probability.
+The current code ranks by failed step and error, with bounded keyword, order context and feedback adjustments. Resolution quality and recency break ties. AI relevance and outcome history are considered in the evidence checks; match scores are not success probabilities. Confirm the deployed version before presenting these details.
 
 **30. Does top K of 10 mean the model reads 20 tickets?**
 

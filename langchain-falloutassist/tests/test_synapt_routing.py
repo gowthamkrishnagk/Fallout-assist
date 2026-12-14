@@ -25,12 +25,12 @@ class SynaptRoutingTests(unittest.TestCase):
         patch.object(workflow, "_synapt_configured", return_value=configured).start()
         self.jira.fetch_resolution_candidate.side_effect = lambda key: source(key, score=0, retrieval_origins=[])
 
-    def invoke(self, synapt_enabled=True, **changes):
+    def invoke(self, mode="always", **changes):
         from falloutassist_next.config import DEFAULTS
         from uuid import uuid4
         state = {"id": uuid4().hex, "issue_key": "SAC-999", "actor": "tester",
                  "publish_requested": False, "local_only": False,
-                 "settings": {**DEFAULTS, "rovo_mcp_always_search": True, "synapt_enabled": synapt_enabled,
+                 "settings": {**DEFAULTS, "rovo_mcp_always_search": True, "synapt_mode": mode,
                               "publish_enabled": False, "dry_run": True,
                               "public_base_url": "https://falloutassist.example"}, **changes}
         return workflow.GRAPH.invoke(state, config={"recursion_limit": 40})
@@ -38,13 +38,64 @@ class SynaptRoutingTests(unittest.TestCase):
     def events(self, result):
         return {row["stage"]: row for row in result["retrieval_route"]}
 
-    def test_off_by_default_never_calls_synapt(self):
-        from falloutassist_next.config import DEFAULTS
-        self.assertFalse(DEFAULTS["synapt_enabled"])
+    def test_off_never_calls_synapt(self):
         self.enable(found("SAC-300"))
-        result = self.invoke(synapt_enabled=False)
+        result = self.invoke(mode="off")
         self.verified.assert_not_called()
         self.assertNotIn("synapt", self.events(result))
+
+    def test_fallback_is_the_default_and_skips_synapt_when_evidence_is_strong(self):
+        from falloutassist_next.config import DEFAULTS
+        self.assertEqual(DEFAULTS["synapt_mode"], "fallback")
+        self.enable(found("SAC-300"))
+        result = self.invoke(mode="fallback")
+        self.verified.assert_not_called()
+        self.assertEqual(result["tier"], "high")
+        self.assertNotIn("synapt", self.events(result))
+
+    def test_fallback_searches_synapt_once_when_evidence_is_insufficient(self):
+        self.enable(found("SAC-300"))
+        self.jira.search_local_history.return_value["candidates"] = []
+        result = self.invoke(mode="fallback")
+        self.verified.assert_called_once()
+        events = self.events(result)
+        self.assertEqual(events["synapt"]["status"], "success")
+        self.assertIn("synapt_reranker", events)
+        self.assertIn("synapt_evidence", events)
+        self.assertEqual(result["pool_candidates"][0]["retrieval_origins"], ["synapt"])
+        stages = [row["stage"] for row in result["retrieval_route"]]
+        self.assertLess(stages.index("combined_evidence"), stages.index("synapt"))
+
+    def test_synapt_only_skips_local_and_rovo(self):
+        self.enable(found("SAC-300"))
+        result = self.invoke(mode="only")
+        self.jira.search_local_history.assert_not_called()
+        self.jira.search_rovo_candidates.assert_not_called()
+        self.verified.assert_called_once()
+        self.assertEqual(self.events(result)["local_search"]["status"], "skipped")
+        self.assertEqual([c["key"] for c in result["pool_candidates"]], ["SAC-300"])
+
+    def test_synapt_only_falls_back_to_local_when_synapt_is_down(self):
+        self.enable(side_effect=synapt.SynaptUnavailable("down"))
+        result = self.invoke(mode="only")
+        self.jira.search_local_history.assert_called_once()
+        self.jira.search_rovo_candidates.assert_not_called()
+        self.assertEqual(result["search_status"], {"local": "success", "synapt": "unavailable"})
+        local_events = [row for row in result["retrieval_route"] if row["stage"] == "local_search"]
+        self.assertEqual([row["status"] for row in local_events], ["skipped", "success"])
+        self.assertIn("safety net", local_events[-1]["reason"])
+        self.assertEqual(result["tier"], "high")
+
+    def test_synapt_only_falls_back_to_local_when_synapt_finds_nothing(self):
+        self.enable(found())
+        result = self.invoke(mode="only")
+        self.jira.search_local_history.assert_called_once()
+        self.assertIn("SAC-100", {c["key"] for c in result["pool_candidates"]})
+
+    def test_invalid_mode_is_rejected(self):
+        from falloutassist_next.config import validated_settings
+        with self.assertRaises(ValueError):
+            validated_settings({"synapt_mode": "sometimes"})
 
     def test_not_configured_never_calls_synapt(self):
         self.enable(found("SAC-300"), configured=False)
@@ -108,14 +159,13 @@ class SynaptRoutingTests(unittest.TestCase):
         self.invoke(local_only=True)
         self.verified.assert_not_called()
 
-    def test_synapt_without_rovo_runs_and_never_escalates_to_agent(self):
+    def test_synapt_without_rovo_runs(self):
         self.enable(found("SAC-300"))
         with patch.object(workflow, "config_value", return_value="local"):
             result = self.invoke()
         self.verified.assert_called_once()
         self.jira.search_rovo_candidates.assert_not_called()
         self.assertEqual(result["search_status"]["mcp"], "skipped")
-        self.agent.assert_not_called()
         self.assertIn("SAC-300", {c["key"] for c in result["pool_candidates"]})
 
 
