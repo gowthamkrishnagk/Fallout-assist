@@ -1,187 +1,148 @@
-# Combined local and Rovo investigation routing
+# Current FalloutAssist retrieval and live context
 
-## Graph map
+The implementation is `falloutassist_next/workflow.py`. FalloutAssist produces one
+proposal from local history, SOP evidence and optional Rovo MCP history search.
+The independent Rovo agent/A2A integration is removed.
 
-Previously the main graph was `route -> load_jira -> retrieve_history ->
-composite_reranker -> jira_specialist -> supervisor -> quality_gate ->
-compose_comment -> persist_audit -> jira_publisher`. Salesforce ran alongside
-history retrieval and joined before reranking. The history plugin's combined
-mode always called local search and MCP; main-graph retrieval exceptions aborted
-the investigation. A2A was a separate free-form preview, not a graph fallback.
-
-The main graph now runs:
+## Actual LangGraph
 
 ```mermaid
 flowchart TD
-  Load[Load Jira] --> Local[Local semantic and lexical retrieval]
-  Load --> Specialist[Configured read-only specialists]
-  Local --> Mode{Retrieval mode}
-  Mode -->|default: both sources| MCP[Rovo MCP top K and evidence fetch]
-  Mode -->|local-first or local-only| LR[Local reranker and evidence assessment]
-  LR -->|sufficient or local-only| Ready[Retrieval ready]
-  LR -->|insufficient and enabled| MCP
-  MCP --> Merge[Merge, deduplicate and rerank]
-  Merge --> Assess[Assess combined evidence]
-  Assess -->|sufficient| Ready
-  Assess -->|insufficient| Agent[Rovo agent investigation]
-  Agent --> Verify[Hydrate sources, rerank new evidence, validate claims]
-  Verify --> Ready
-  Ready --> Writer[Choose grounded writer or review-only result]
-  Specialist --> Writer
-  Writer --> Supervisor --> Gate[Existing evidence and safety gate]
-  Gate --> Compose[Compose and audit]
-  Compose --> Publish[Optional audited publication]
+  Start --> Route --> Load[Read current Jira ticket]
+  Load --> Local[Local semantic and lexical retrieval + SOP search]
+  Load --> Live[Read-only exact-reference open-ticket lookup]
+  Local --> Choice{Configured retrieval mode}
+  Choice -->|default combined mode| MCP[Rovo MCP keys + Jira resolution evidence]
+  Choice -->|local-first or local-only| LR[Local reranker and assessment]
+  LR -->|insufficient and MCP enabled| MCP
+  LR -->|sufficient or MCP disabled| Ready[Retrieval ready]
+  MCP --> Merge[Deduplicate and merge]
+  Merge --> CR[Combined reranker and assessment]
+  CR --> Ready
+  Ready --> Join[Choose writer]
+  Live --> Join
+  Join --> Draft[Draft eligible guidance or faithful review lead]
+  Draft --> Supervisor --> Gate[Evidence and safety gate]
+  Gate --> Comment[Compose one suggestion with live context]
+  Comment --> Persist[Save evidence and audit]
+  Persist --> Publish[Optional Jira publication]
 ```
 
-`_after_local_search`, `_after_local`, `_after_combined` and `_writer_route` are pure conditional-edge
-functions in `workflow.py`. The plugin adapters execute searches; they do not
-decide whether evidence warrants escalation. The old combined `search_history`
-helper remains available for legacy callers and isolated retriever diagnostics;
-the main graph no longer uses it.
+Configured Salesforce specialists also start after ticket load and join before the
+writer. `live_related_tickets` writes its own state field so parallel branches do
+not overwrite retrieval decisions. There are no external agent synthesis, citation
+hydration or agent-reranker nodes.
 
-The default `rovo_mcp_always_search=true` fetches local top K and MCP top K,
-deduplicates by source key, combines ranks with RRF, and runs the real reranker
-once on the bounded combined pool. A strong local match does not skip MCP in
-this mode. `retrieval_top_k` is the requested usable limit for each source; MCP
-discovery is capped at 30 candidates, and source validation can return fewer.
-`rerank_pool_k` bounds the merged comparison pool and `jira_review_top_k` bounds
-the final drafting context. Turning the setting off restores local-first
-assessment and MCP fallback. Local-only requests, a local-only backend, unreadable
-current tickets, and approved matching saved fixes retain their shortcuts.
+## Routing decisions and evidence
 
-## Evidence decision
+`_after_local_search` selects default combined retrieval or local assessment.
+`_after_local` calls MCP only when enabled and the selected local-first policy
+needs more evidence. After combined assessment the graph proceeds to drafting or
+review; it cannot loop into another external investigation.
 
-One distinct source is sufficient by default only when all of these checks pass:
+Strong evidence requires the configured number of applicable, traceable sources,
+real reranker relevance, sufficient source quality, and compatible procedures.
+Similarity alone cannot authorize a workaround. `routing_min_sources` defaults to
+1 and `routing_min_llm_relevance` to 0.75; these are configurable decision rules,
+not measured probabilities of successful execution.
 
-- The existing real reranker or its guarded cache supplies relevance >= 0.75.
-  A disabled/failed reranker's fallback value never counts as assessed evidence.
-- The source has an ID, an HTTP(S) URL, actionable high-quality resolution text,
-  and the same normalized failed step, error and applicability context.
-- Feedback is nonnegative and recorded verified failures do not exceed successes.
-- Applicable, relevant sources do not disagree about the procedure. Procedure
-  comparison preserves action order, technical values, negation and conditions.
+Different procedures are compared for prerequisites. Explicit contradictions,
+missing context, unsupported quotations or unsafe revisions require review. Every
+proposed action must preserve source conditions, order, negation and technical
+values. An approved matching saved rule can supply its own controlled procedure.
 
-An approved matching rule can supply the procedure without an LLM relevance score.
-Similarity and RRF scores still rank candidates, but neither is the sole evidence
-decision. A source discovered only by MCP can pass without a fabricated vector
-similarity. The final gate repeats applicability and source checks for every
-citation and verifies action excerpts, prerequisites and order as before.
+The existing domain score is 65% error and 35% failed step when both are present.
+RRF, lexical rank, order context, feedback, resolution detail and recency provide
+other bounded signals. PostgreSQL text ranking and SQLite FTS/BM25 are different
+lexical implementations. Candidate scores and confidence labels are not fix success
+probabilities. Older than 90 days is a warning, not an automatic exclusion.
 
-The relevance threshold is a routing heuristic, not a calibrated success
-probability. Calibrate it using independently confirmed SAC test cases; do not
-label existing generated suggestions as correct by assumption.
+## Source extraction and provenance
 
-Successful searches are assessed as empty, weak, conflicting or sufficient.
-Search failures are separately recorded as error, timeout or unavailable;
-partial MCP results remain distinguishable. Missing or contradictory evidence,
-unsupported actions and unfinished investigation stages require review and block
-publication even if some intermediate confidence value is medium.
-Failed action/source validation clears actionable steps from the final structured
-draft, so a downstream consumer cannot mistake a rejected draft for the final
-recommendation.
+Structured Jira business fields remain separate from description-derived context.
+A later Salesforce bot observation can replace a stale selected error only when
+the reporting bot account and orchestration item match, its timestamp follows
+creation and explicit error/step changes, and it precedes resolution. Original
+field values, selected comment IDs and observation times remain available.
 
-### Confidence and manual review
+SAC-900001 illustrates the bug: the field retained error 2001 but the later same-step
+update recorded 36502 before resolution. A regression verifies that the latter
+matches SAC-900002 while preserving the original value. Source context must be
+refreshed for already stored records to adopt this parser correction.
 
-Evidence confidence and `review_required` are separate. Medium source evidence
-remains Medium when MCP or A2A fails, times out, or supplies no stronger evidence;
-there is no blanket non-High-to-Low conversion. Better supported evidence can
-increase Medium to High. This does not pin a ticket's confidence to an old saved
-rating: every new run reassesses current applicability, actual relevance, source
-quality and action support. Missing/unverified evidence, invented actions and
-conflicting procedures still produce Low with no executable draft.
+Automation markers, administrative updates and closure noise cannot act as human
+resolution evidence. Human adoption of a concrete earlier suggestion is usable
+recorded evidence, with lineage preserved. Outcome-only notes such as “Order
+Already Activated” or “Order was already cancelled in Salesforce” do not document
+a corrective procedure. Jira closure alone does not verify external-system success.
 
-A review-only result may retain an applicable, really reranked historical lead.
-If a complete source procedure is at most 500 characters, the review writer can
-quote it faithfully without another model call. It never truncates prerequisites
-to fit that bound. Longer or unusable drafts show Medium evidence with no
-actionable workaround instead. All retained actions pass the same source-excerpt,
-condition and procedure-order checks. Medium routed results explicitly require
-review and cannot be posted automatically or treated as approved downstream
-actions. A failed agent's unsupported claims cannot authorize a proposal.
+## Live open tickets by exact references
 
-## Budgets and execution
+`related_tickets.py` reads MSISDN (`customfield_10860`), BAN-CAN
+(`customfield_13566`), Salesforce order (`customfield_18164`) and explicit order
+numbers. Labelled description/summary fallbacks are permitted. Invalid or
+conflicting values are not guessed or used as broad customer searches. These
+identifiers are excluded from canonical semantic failure text.
 
-Settings are validated and editable through the existing settings API/dashboard:
+The lookup uses the existing Jira REST search adapter with open SAC scope,
+structured/text filters and `ORDER BY updated DESC`. Text fields use Jira phrase
+search; every returned ticket is then checked for exact reference equality.
+The current issue, other projects and terminal statuses are rejected. One bounded
+text-only retry handles unsearchable custom fields. Source URLs, statuses and the
+matched reference types are returned. Jira visibility and candidate caps limit
+coverage; an empty visible result is not proof of a global absence.
 
-| Setting | Default | Allowed |
-| --- | ---: | ---: |
-| `rovo_mcp_always_search` | true | true / false |
-| `routing_min_sources` | 1 | 1–5 |
-| `routing_min_llm_relevance` | 0.75 | 0–1 |
-| `local_retrieval_timeout_seconds` | 10 | 1–60 |
-| `routing_rerank_timeout_seconds` | 10 | 1–60 |
-| `rovo_retrieval_budget_seconds` | 8 | 1–60 |
-| `rovo_agent_budget_seconds` | 30 | 10–120 |
-| `investigation_timeout_seconds` | 90 | 30–300 |
+JQL phrase syntax follows [Atlassian's operator documentation](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/).
+A read-only query on 30 October 2026 found
+[SAC-900003](https://lla.atlassian.net/browse/SAC-900003), then Escalated, sharing
+the MSISDN with [SAC-900002](https://lla.atlassian.net/browse/SAC-900002). Customer
+reference values are omitted here. This checked site query behavior and visible
+records; the new application path still requires an approved deployment.
 
-Each retrieval stage is attempted once. An absolute monotonic investigation
-deadline clamps stage waits; two seconds are reserved for final gating/persistence.
-Jira loading and specialist calls have ten-second caps; normal drafting has a
-20-second cap and supervision a 15-second cap. The 30-second A2A stage reserves ten
-seconds for source hydration and relevance checks (one third for smaller budgets).
-Inner model/tool graphs also have recursion limits and routing model calls disable
-SDK retries. The main graph is acyclic with a 40-step recursion limit.
+This node runs beside historical retrieval. Its results go to the drafting context,
+Jira comment, saved review and downstream `context_summary`. They never enter the
+historical resolution pool, increase source counts or authorize a corrective action.
+Sharing an account/order does not prove a blocking dependency or common root cause.
+Lookup failures are shown as unavailable context without erasing good historical
+evidence. Conflicting current identifiers require human verification.
 
-Read/model work uses a bounded eight-slot executor without an unbounded backlog;
-remote evidence fetching has a separate bounded eight-slot executor. Threads cannot
-be forcibly killed: abandoned work can hold a slot until its transport finishes.
-Results are copied, and late completions cannot update graph state or initiate
-publication. HTTP/model timeouts inherit remaining stage time. Capacity exhaustion
-is unavailable, not an empty search. These are application execution limits, not a
-guarantee against OS stalls, database outages or production OOM.
+## Runtime bounds
 
-Publication stays synchronous on the graph thread, with a maximum ten-second
-transport budget clipped to the remaining deadline. No automatic retry follows
-an uncertain write; the existing marker/deduplication path reconciles it later.
-Audit-before-publish is preserved. Supported results retain the existing publishing
-switch policy; every preview and review-required result remains unposted.
+| Setting | Default | Purpose |
+|---|---|---|
+| `rovo_mcp_always_search` | true | Default local + MCP retrieval when MCP is enabled |
+| `retrieval_top_k` | 20 | Candidate target per source; MCP discovery is capped |
+| `rerank_pool_k` | 20 | Deduplicated comparison pool |
+| `jira_review_top_k` | 5 | Final historical drafting sources |
+| `local_retrieval_timeout_seconds` | 10 | Local search deadline |
+| `rovo_retrieval_budget_seconds` | 8 | MCP discovery/hydration budget |
+| `routing_rerank_timeout_seconds` | 10 | Relevance assessment deadline |
+| `investigation_timeout_seconds` | 90 | Overall investigation budget |
+| `related_ticket_lookup_enabled` | true | Enable read-only live context |
+| `related_ticket_timeout_seconds` | 8 | Live lookup deadline |
+| `related_ticket_limit` | 5 | Maximum related open tickets shown |
 
-## Agent claims and public results
+Technical failure (`error`, `timeout`, `unavailable`) is distinct from successful
+search with empty/weak evidence. Useful local results survive remote failure.
+Read-only timed-out work may finish in the bounded executor; publication stays on
+the gated graph path. Time bounds and queue sizes are not guarantees about total
+latency or process memory.
 
-The new evidence-based A2A entry point reuses the saved OAuth connection, trusted
-endpoint checks, stream parser and shared A2A lease. It does not repeat MCP discovery,
-reread the current ticket, reuse the free-form preview cache or overwrite its result.
-The prompt limits investigation to read-only work. The application exposes no Jira
-write tool to this fallback; Atlassian's agent permission scope remains separate.
+## Async UI, API and publication
 
-The agent must return structured actions with exact keys and quotations. It can
-discover at most five new SAC sources; the app validates resolved/closed scope,
-reads actual resolution evidence through configured Jira REST, reranks it, and
-checks every proposed action. Current/rejected tickets, arbitrary URLs, inaccessible
-sources, malformed output and invented quotations cannot authorize a suggestion.
-All new source URLs come from verified Jira records, not agent-supplied URLs.
+Dashboard searches and scans queue one review through `progressive_reviews.py`.
+The browser polls `review_status` and `result`; the worker resumes interrupted work
+and avoids repeating an already completed publication. There is no second agent
+worker, loading panel or delayed agent comment edit. The normal audited Jira
+publisher still updates the existing 8012 suggestion when appropriate.
 
-Existing result fields remain compatible. `retrieval_route`, `review_required` and
-`source_details` are additive fields on immediate and saved investigation results.
-They are persisted in existing JSON fields, requiring no database migration.
-Search route events include `candidate_count` and `requested_top_k` so the UI
-shows the actual local/MCP counts separately from evidence confidence.
-Route events expose safe stage/status/reason/elapsed data, never credentials or
-raw exception messages. The Suggestions card shows the route and why Rovo ran or
-was skipped. The connection value `rovo` is unchanged; its UI label is now
-**Local history with Rovo MCP**. Settings expose **Always search local + Rovo MCP**.
+Publishing requires both the request flag and saved publishing settings. The
+synchronous preview and downstream knowledge jobs never post. The latter return
+schema `2.0` with one `proposals.falloutassist`, citations, review flags and live
+context. Ready does not approve execution. Legacy job IDs remain readable, but
+retired connections/refresh queues are not resumed.
 
-The manual A2A preview and separate downstream knowledge-proposal flow retain
-their independent behavior. Explicit `local_only=True` and the `local` backend
-opt out of both fallback integrations in the main graph.
-The knowledge package passes through the main result's route, review flag and
-source details without changing its independent Rovo-proposal routing.
-
-## Verification and rollout
-
-`tests/test_routing.py` executes the compiled graph with isolated storage, real
-evidence gates and mocked external services. It covers default local-plus-MCP
-retrieval with one rerank, deduplication and count metadata; optional local-first
-results skipping MCP; strong combined results skipping A2A; Medium preservation
-during technical failures and promotion with better evidence;
-local error/timeout/unavailable/empty/weak
-outcomes; agent new-source verification and malformed/unsupported/conflicting
-claims; MCP failures retaining local evidence; disabled/default reranker behavior;
-local-only and approved rules; deadlines; publication and persisted route metadata.
-
-Run routing tests plus the existing quality, publishing, retrieval, document,
-MCP/A2A and knowledge/synthesis regressions. Do not use a publishing scan as a test.
-Deploy separately after a consistent operational backup. The preceding token-vector
-upgrade has its own stored-evidence reindex procedure; routing alone needs no data
-migration or production ingestion. Production accuracy and latency still require
-representative, independently labeled SAC cases.
+Checks cover local/MCP routing, empty and failed retrieval, procedure conflicts,
+source fidelity, stale-error selection, exact-reference lookup and its failure
+states, queue recovery, publication controls, deleted endpoints, cookie security,
+and dashboard rendering. Use isolated databases and mocked external calls.

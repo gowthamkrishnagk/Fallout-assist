@@ -43,6 +43,7 @@ class JiraScopeTests(unittest.TestCase):
         query = 'project = SAC AND statusCategory = Done ORDER BY updated DESC'
         with TestClient(web.app) as client:
             web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+            web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
             try:
                 self.assertEqual(client.post('/api/connections/test-jql', json={"kind": "history", "jql": query}).status_code, 403)
                 csrf = {"x-csrf-token": client.get('/api/session').json()["csrf"]}

@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Fallout Assist extracted ticket context v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "ticket_identity",
+    "values",
+    "origins",
+    "conflicts",
+    "unknown_fields"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "fallout-context-v1"
+    },
+    "ticket_identity": {
+      "type": "object",
+      "required": [
+        "key",
+        "status"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*-[0-9]+$"
+        },
+        "created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "values": {
+      "type": "object",
+      "required": [
+        "account_type",
+        "billing_type",
+        "reporting_area",
+        "order_type",
+        "order_reason",
+        "step",
+        "error",
+        "release",
+        "target_system"
+      ],
+      "additionalProperties": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "origins": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "jira_field",
+              "description",
+              "summary",
+              "comment",
+              "derived_from_step",
+              "derived_from_error",
+              "unknown"
+            ]
+          },
+          "field_id": {
+            "type": "string"
+          },
+          "comment_id": {
+            "type": "string"
+          },
+          "raw_value": {}
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "field",
+          "selected",
+          "alternative",
+          "alternative_source"
+        ]
+      }
+    },
+    "unknown_fields": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reference_fix_versions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error_signature": {
+      "type": "object",
+      "description": "Structured parts of values.error used for matching. Unknown parts are empty strings, never guesses.",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "primary_code": {
+          "type": "string",
+          "description": "Primary error code, e.g. 36502"
+        },
+        "all_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every 'error NNNN' code in the text, in order"
+        },
+        "fault_code": {
+          "type": "string",
+          "description": "Nokia NE fault code, e.g. 4006"
+        },
+        "task": {
+          "type": "string",
+          "description": "Failed task, e.g. GetMMTelSubscription"
+        },
+        "normalized": {
+          "type": "string",
+          "description": "Error text with only identified instance values (phone numbers, record IDs, PG node) replaced"
+        }
+      }
+    }
+  },
+  "description": "Null means unknown. Unrecognized order types remain strings. Fix versions are reference metadata, not proof of the incident's runtime release. Eligibility and verification are evaluated separately by the existing evidence gate."
+}

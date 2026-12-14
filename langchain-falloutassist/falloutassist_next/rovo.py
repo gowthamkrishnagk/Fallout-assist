@@ -54,7 +54,7 @@ def _search_error(error: Exception) -> RovoMCPError:
                 return RovoMCPError(
                     "Atlassian MCP V2 rejected the saved API token/email (HTTP 401). "
                     "In Settings > Connections > Atlassian MCP V2 search, save a valid "
-                    "MCP V2 API token and its owner's email. A2A OAuth does not authorize MCP search."
+                    "MCP V2 API token and its owner's email."
                 )
             if status == 403:
                 return RovoMCPError(

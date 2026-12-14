@@ -176,6 +176,7 @@ class RedisCacheTests(CacheTestCase):
             from falloutassist_next import web
         storage.update_settings({"semantic_cache_backend": "redis"}, "tester")
         web.app.dependency_overrides[web._admin] = lambda: {"email": "tester"}
+        web.app.dependency_overrides[web._viewer] = lambda: {"email": "tester"}
         try:
             with TestClient(web.app) as client:
                 token = client.get("/api/session").json()["csrf"]

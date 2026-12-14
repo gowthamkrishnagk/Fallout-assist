@@ -57,6 +57,31 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(quality.same_failure(STEP, "Invalid status OrderId=12345678",
                                              source(error="Invalid status OrderId=87654321")))
 
+    def test_order_fallout_identifier_values_do_not_hide_the_same_failure(self):
+        cases = [
+            ("19 | Duplicate indexed field value: MtxMobileDeviceAccessObject.AccessNumber=55500000007",
+             "19 | Duplicate indexed field value: MtxMobileDeviceAccessObject.AccessNumber=55500000008"),
+            ("The MSISDN 55500000007 is already Assigned.",
+             "The MSISDN 55500000009 is already Assigned."),
+            ("REST910-General error: Object with globalName having value '55500000010' already exists in task AddMsisdn",
+             "REST910-General error: Object with globalName having value '55500000011' already exists in task AddMsisdn"),
+        ]
+        for query, candidate in cases:
+            with self.subTest(query=query):
+                self.assertTrue(quality.same_failure(STEP, query, source(error=candidate)))
+
+    def test_identifier_normalization_keeps_error_codes_and_failure_meaning(self):
+        cases = [
+            ("14047 | Invalid MSISDN 55500000007", "14081 | Invalid MSISDN 55500000009"),
+            ("123456 | Invalid MSISDN 55500000007", "654321 | Invalid MSISDN 55500000009"),
+            ("19 | AccessNumber=55500000007 already exists", "19 | AccessNumber=55500000008 does not exist"),
+            ("HTTP 409: status 123456", "HTTP 409: status 654321"),
+            ("MSISDN already assigned", "MSISDN already cancelled"),
+        ]
+        for query, candidate in cases:
+            with self.subTest(query=query):
+                self.assertFalse(quality.same_failure(STEP, query, source(error=candidate)))
+
     def test_numeric_signs_and_comparison_operators_are_preserved(self):
         for first, second in (("HTTP 409: status=-1", "HTTP 409: status=1"),
                               ("HTTP 409: count < 2", "HTTP 409: count > 2")):
@@ -158,6 +183,15 @@ class EvidenceTests(unittest.TestCase):
 
 
 class SourceQualityTests(unittest.TestCase):
+    def test_already_cancelled_status_cannot_outrank_a_specific_recorded_resolution(self):
+        outcome = source("SAC-900004", comment="| Solution applied | Order was already cancelled in Salesforce |")
+        resolution = source("SAC-900001", comment="| Solution applied | Replace active sim with wearable is incorrect order -cancelled |")
+        self.assertEqual(quality.source_quality("ticket", outcome, outcome["comment"])[0], "low")
+        self.assertEqual(quality.source_quality("ticket", resolution, resolution["comment"])[0], "high")
+        ordered = quality.prioritize_candidates([outcome, resolution], 0.7,
+            {outcome["key"]: "high", resolution["key"]: "high"}, STEP, ERROR)
+        self.assertEqual(ordered[0]["key"], "SAC-900001")
+
     def test_administrative_numbering_cannot_promote_placeholder_solution(self):
         body = "1. Check ticket closure status\n|Solution applied|Completed the step|"
         self.assertEqual(quality.source_quality("ticket", source(), body)[0], "low")
@@ -200,7 +234,7 @@ class WorkflowSelectionTests(unittest.TestCase):
         with patch.object(storage, "feedback_stats", return_value={"up": 0, "down": 0}):
             result = workflow._rerank(state)
         self.assertEqual([item["key"] for item in result["candidates"]], [good["key"]])
-        self.assertLess(result["rerank"][0]["composite_score"], result["rerank"][1]["composite_score"])
+        self.assertEqual(result["rerank"][0]["composite_score"], 1.0)
         self.assertEqual(result["rerank"][0]["eligibility_tier"], "high")
 
     def test_comment_attributes_the_actual_action_source(self):
@@ -214,9 +248,9 @@ class WorkflowSelectionTests(unittest.TestCase):
         self.assertEqual(state["tier"], "high")
         with patch.object(workflow, "feedback_secret", return_value=""):
             body = workflow._comment(state)["comment_body"]
-        self.assertIn("Source: SAC-101 (", body)
+        self.assertIn("*Source:* [SAC-101|", body)
         self.assertIn("Resolution version: v2 (R3)", body)
-        self.assertNotIn("Source: SAC-100 (", body)
+        self.assertNotIn("*Source:* [SAC-100|", body)
 
     def test_medium_suggestion_also_shows_resolution_version(self):
         candidate = source(workaround_version={
@@ -228,6 +262,343 @@ class WorkflowSelectionTests(unittest.TestCase):
         with patch.object(workflow, "feedback_secret", return_value=""):
             body = workflow._comment(state)["comment_body"]
         self.assertIn("Resolution version: v3 (release not recorded)", body)
+
+    def test_comment_uses_readable_jira_layout_and_escapes_ticket_text(self):
+        candidate = source()
+        text = "Clean up the duplicate entry in Matrixx; Retry the failed step"
+        state = {"candidates": [candidate], "settings": dict(DEFAULTS), "tier": "medium",
+                 "review_required": True,
+                 "reasons": ["Historical procedures need prerequisite comparison before execution"],
+                 "draft": draft(text=text), "supervisor_result": {"confidence": "medium", "draft": draft(text=text)},
+                 "issue": {"key": "SAC-200", "ticket_context": {"values": {
+                     "step": STEP, "error": "19 | Duplicate [Processed by node-1] {x}"}}}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertTrue(body.startswith("h3. 🟡 Suggested workaround · Medium confidence"))
+        self.assertIn("Manual review required before use.", body)
+        self.assertIn("{panel:title=✅ Suggested fix|", body)
+        self.assertIn("# Clean up the duplicate entry in Matrixx\n# Retry the failed step", body)
+        self.assertIn("*Source:* [SAC-100|https://jira.invalid/browse/SAC-100]", body)
+        self.assertIn("{panel:title=⚠️ Before you act|", body)
+        self.assertIn("* Historical procedures differ", body)
+        self.assertIn("||Error|19 \\| Duplicate \\[Processed by node-1\\] \\{x\\}|", body)
+        self.assertIn("|[SAC-100|https://jira.invalid/browse/SAC-100]|", body)
+        self.assertNotIn("suggestion is loading", body)
+        self.assertEqual(body.count("{panel:"), body.count("{panel}"))
+        self.assertTrue(body.rstrip().endswith("FA-LANGCHAIN-8012_"))
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            low = workflow._comment({**state, "tier": "low"})["comment_body"]
+        self.assertNotIn("suggestion is loading", low)
+        self.assertEqual(low.count("{panel:"), low.count("{panel}"))
+
+    def test_low_comment_says_no_fix_once_without_fix_warnings(self):
+        candidates = [{**source(f"SAC-{n}"), "comment": "", "composite_score": .64} for n in range(1, 6)]
+        state = {"candidates": candidates, "settings": dict(DEFAULTS), "tier": "low", "draft": {},
+                 "reasons": ["Ticket context and applicability need review"], "issue": {"key": "SAC-200"}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertTrue(body.startswith("h3. 🔴 No reliable workaround found · Low confidence"))
+        self.assertEqual(body.count("No fix is suggested."), 1)
+        self.assertEqual(body.count("No past ticket gave a fix that fits this failure."), 1)
+        self.assertNotIn("Suggested fix", body)
+        self.assertNotIn("Before you act", body)
+        self.assertNotIn("before using this suggestion", body)
+        self.assertNotIn("matches the historical source", body)
+        self.assertIn("h4. 🔎 Closest past tickets to check\n||Ticket||Note||", body)
+        self.assertIn("_All 5 tickets matched the failed step and error equally (64.0%)._", body)
+        self.assertNotIn("|64.0%|", body)
+        self.assertEqual(body.count("{panel:"), body.count("{panel}"))
+
+    def test_fix_shows_grounded_llm_explanation_and_drops_unsafe_bullets(self):
+        explained = {**draft(), "explanation": [
+            "SAC-100 failed at the same Suspend insurance step with the same 409 error.",
+            "SAC-999 had this error too.",  # Not a selected source.
+            "This fix will definitely fix the order.",
+            "Confirm the enrollment ID still exists before updating it."]}
+        state = {"candidates": [source()], "settings": dict(DEFAULTS), "tier": "medium",
+                 "review_required": True, "draft": explained,
+                 "supervisor_result": {"confidence": "medium", "draft": explained},
+                 "issue": {"key": "SAC-200"}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertIn("*Why this fix was suggested:*\n"
+                      "* SAC-100 failed at the same Suspend insurance step with the same 409 error.\n"
+                      "* Confirm the enrollment ID still exists before updating it.", body)
+        self.assertNotIn("SAC-999", body)
+        self.assertNotIn("definitely", body)
+        self.assertLess(body.index("Why this fix was suggested"), body.index("*Source:*"))
+
+    def test_fix_without_llm_explanation_compares_ticket_and_source_fields(self):
+        candidate = source(order_type="Change", order_reason="Upgrade")
+        state = {"candidates": [candidate], "settings": dict(DEFAULTS), "tier": "medium",
+                 "review_required": True, "draft": draft(),
+                 "supervisor_result": {"confidence": "medium", "draft": draft()},
+                 "issue": {"key": "SAC-200", "ticket_context": {"values": {
+                     "step": STEP, "error": ERROR, "order_type": "change", "order_reason": "Port In"}}}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertIn("* SAC-100 failed at the same step (Suspend insurance).", body)
+        self.assertIn("* SAC-100 had the same error.", body)
+        self.assertIn("* Same order type as SAC-100 (change).", body)
+        self.assertIn("* Different order reason: this ticket is Port In, SAC-100 was Upgrade. Check prerequisites.", body)
+        state["issue"]["ticket_context"]["values"]["error"] = "The MSISDN 55500000012 does not exist in UIV."
+        state["candidates"] = [source(error="The MSISDN 55500000013 does not exist in UIV.")]
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertIn("* SAC-100 had the same error, apart from IDs or timestamps.", body)
+
+    def test_draft_prompt_gives_the_llm_ticket_context_and_asks_for_explanation(self):
+        from falloutassist_next import agent
+        captured = {}
+
+        class FakeAgent:
+            def invoke(self, payload, config):
+                captured["prompt"] = payload["messages"][0]["content"]
+                return {"structured_response": agent.DraftResponse(
+                    decline=False, reason="ok", steps=[], explanation=["SAC-100 has the same error."])}
+
+        context = {"values": {"order_type": "Change", "target_system": "Asurion"}, "unknown_fields": ["release"]}
+        with patch.object(agent, "chat_model"), patch.object(agent, "create_agent", return_value=FakeAgent()):
+            result, _ = agent.draft_fix("Failed Step: x", [source(summary="Suspend failed", resolution_at="2026-09-01T00:00:00")],
+                                        0, False, context)
+        prompt = captured["prompt"]
+        self.assertIn("Current ticket context:\n- order type: Change\n- target system: Asurion\n- not stated in the ticket: release", prompt)
+        self.assertIn("summary=Suspend failed", prompt)
+        self.assertIn("resolved=2026-09-01", prompt)
+        self.assertIn("In explanation, give up to 4 short bullets", prompt)
+        self.assertEqual(result["explanation"], ["SAC-100 has the same error."])
+
+    def test_draft_runs_one_synthesis_over_the_package_and_never_pastes_the_note(self):
+        table = "|Cause|NA|\n|Solution applied|updated the enrollment id in salesforce, retried the step|\n|System modified|SF|"
+        state = {"id": "inv-1", "issue_key": "SAC-200", "candidates": [source(comment=table)], "rule": None,
+                 "history": {"query_step": STEP, "query_error": ERROR},
+                 "settings": {**DEFAULTS, "temperature": 0, "langfuse_enabled": False, "semantic_cache_enabled": False},
+                 "issue": {"key": "SAC-200", "query_text": f"Failed Step: {STEP}\nError: {ERROR}",
+                           "ticket_context": {"values": {"step": STEP, "error": ERROR}}}}
+        synthesized = {"summary": "Enrollment ID", "why_relevant": ["SAC-100 failed at the same step."], "options": [
+            {"label": "", "applies_when": "", "steps": [
+                {"instruction": "Update the enrollment ID in Salesforce.", "kind": "action", "condition": "",
+                 "source_refs": [{"source_id": "SAC-100", "excerpt": "updated the enrollment id in salesforce"}]},
+                {"instruction": "Retry the step.", "kind": "action", "condition": "",
+                 "source_refs": [{"source_id": "SAC-100", "excerpt": "retried the step"}]}]}]}
+        with patch("falloutassist_next.procedure._invoke_model", return_value=synthesized) as model:
+            result = workflow._draft_impl(state)
+        model.assert_called_once()
+        self.assertEqual([step["text"] for step in result["draft"]["steps"]],
+                         ["Update the enrollment ID in Salesforce.", "Retry the step."])
+        self.assertEqual(result["procedure"]["validation_status"], "validated")
+        self.assertNotIn("|Solution applied|", str(result["draft"]))
+
+    def test_past_tense_notes_become_instructions_with_outcome_and_cause_apart(self):
+        view = quality.instruction_view
+        self.assertEqual(view(["updated the account status in aria, retried the step"])[0],
+                         ["Update the account status in aria, retry the step"])
+        instructions, outcomes, causes = view([
+            "The SIM type was changed from Physical SIM to eSIM as per the request, and the order was retried.",
+            "The order has been successfully activated. The issue occurred because the order was a Physical SIM Swap."])
+        self.assertEqual(instructions, ["Change the SIM type from Physical SIM to eSIM as per the request, and retry the order."])
+        self.assertEqual(outcomes, ["The order has been successfully activated."])
+        self.assertEqual(causes, ["The issue occurred because the order was a Physical SIM Swap."])
+        self.assertEqual(view(["Provisioned the line in Nokia and placed the line in quarantined state"])[0],
+                         ["Provision the line in Nokia and place the line in quarantined state"])
+        self.assertEqual(view(["As per L2 complete the step", "Order activated"]),
+                         (["As per L2 complete the step"], ["Order activated"], []))
+        # Negation, half-convertible notes and outcome-only fixes keep their original words.
+        self.assertEqual(view(["We have not updated the account status"])[0], ["We have not updated the account status"])
+        self.assertEqual(view(["Reprovision completed in nokia and retried"])[0], ["Reprovision completed in nokia and retried"])
+        # An outcome never moves back into the instruction list, even when nothing else is left.
+        self.assertEqual(view(["Order activated"]), ([], ["Order activated"], []))
+
+    def test_comment_shows_instructions_and_keeps_rule_text_exact(self):
+        note = "updated the oli id from aria"
+        state = {"candidates": [source(comment=note)], "settings": dict(DEFAULTS), "tier": "medium",
+                 "review_required": True, "draft": draft(text=note, quote=note),
+                 "supervisor_result": {"confidence": "medium", "draft": draft(text=note, quote=note)},
+                 "issue": {"key": "SAC-200"}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertIn("# Update the oli id from aria\n", body)
+
+    def test_review_lead_is_drafted_from_review_sources_when_time_allows(self):
+        reviewed = source("SAC-1")
+        state = {"review_required": True, "deadline": workflow.monotonic() + 60, "candidates": [reviewed, source("SAC-2")]}
+        with patch.object(workflow, "_review_candidates", return_value=[reviewed]):
+            self.assertEqual(workflow._writer_route(state), "jira")
+            self.assertEqual(workflow._writer_route({**state, "deadline": workflow.monotonic() + 10}), "review")
+            # After local + Rovo retrieval, reviewable evidence is also synthesized when time allows.
+            self.assertEqual(workflow._writer_route({**state, "retrieval_phase": "combined"}), "jira")
+        self.assertEqual(workflow._writer_route({**state, "retrieval_phase": "combined"}), "review")
+        with patch.object(workflow, "_review_candidates", return_value=[]):
+            self.assertEqual(workflow._writer_route(state), "review")
+        seen = {}
+        specialist = type("S", (), {"invoke": lambda self, context: seen.update(context) or
+                                    {"draft": {"decline": True, "steps": [], "reason": "no"}}})()
+        full = {**state, "id": "inv-1", "issue_key": "SAC-200", "rule": None,
+                "settings": {**DEFAULTS, "temperature": 0, "langfuse_enabled": False},
+                "history": {"query_step": STEP, "query_error": ERROR},
+                "issue": {"key": "SAC-200", "query_text": "x"}}
+        with patch.object(workflow, "_review_candidates", return_value=[reviewed]), \
+             patch.object(workflow.specialist_registry, "get", return_value=specialist):
+            result = workflow._draft_impl(full)
+        # Only review-eligible sources enter the package; a decline keeps them as labelled history.
+        self.assertEqual([row["id"] for row in seen["package"]["sources"]], ["SAC-1"])
+        self.assertEqual(result["draft"]["steps"], [])
+        self.assertTrue(result["review_required"])
+
+    def test_related_failures_are_reviewable_but_never_the_same_failure(self):
+        relation = quality.failure_relation
+        nokia = "Provisioning failed during rollback due to error 2001 FORMAT ERROR"
+        self.assertEqual(relation("Nokia IMSI Changeover PD", nokia,
+                                  source(step="Nokia IMSI Changeover PD DESIM for SES", error=nokia)), "related")
+        self.assertEqual(relation("Order Delivery via BlueIQ | Reverse Logistics", ERROR,
+                                  source(step="Order Delivery via BlueIQ")), "related")
+        self.assertEqual(relation(STEP, ERROR, source(step="Resume insurance")), "")
+        self.assertEqual(relation("Nokia Create Line", ERROR, source(step="Nokia Delete Line")), "")
+        voice = "Mobile Voice Service {} does not exist for customer {}."
+        self.assertEqual(relation(STEP, voice.format("55500000014", "0014X00002iFxPv"),
+                                  source(error=voice.format("55500000015", "0014X00002lCkqA"))), "same")
+        self.assertEqual(relation(STEP, ERROR, source(order_reason="Trade-In"), {"order_reason": "Buyers Remorse"}), "related")
+        self.assertEqual(relation(STEP, ERROR, source(account_type="B2B"), {"account_type": "B2C"}), "related")
+        # Same step and error under another order type is a precedent for review, not a different failure.
+        self.assertEqual(relation(STEP, ERROR, source(order_type="Add"), {"order_type": "Change"}), "related")
+        self.assertEqual(relation(STEP, ERROR, source(release="R1"), {"release": "R2"}), "")
+        self.assertEqual(relation("(Suspend) Insurance details to Asurion", ERROR,
+                                  source(step="Insurance Details to Asurion")), "related")
+        self.assertEqual(relation("Resume Insurance details to Asurion", ERROR,
+                                  source(step="(Suspend) Insurance details to Asurion")), "")
+        self.assertEqual(relation(STEP, ERROR.replace("account", "product"), source(order_type="Change"),
+                                  {"order_type": "Change"}), "")
+        self.assertEqual(relation(STEP, ERROR, source(billing_type="Prepaid"), {"billing_type": "Postpaid"}), "")
+        self.assertEqual(relation(STEP, "HTTP 500: other", source()), "")
+
+    def test_resolution_quality_ranks_team_format_above_chatter_like_8010(self):
+        table = "|Cause|No ICCID in UIV|\n|Solution applied|Run the integration procedure again|\n|System modified|SF|"
+        self.assertGreater(quality.resolution_quality({"comment": table}),
+                           quality.resolution_quality({"comment": "As per L2 complete the step"}))
+        self.assertLess(quality.resolution_quality({"comment": "Retry/ Failed with Order already exists/ complete the step"}),
+                        quality.resolution_quality({"comment": "Retry the failed step after clearing the order"}))
+        self.assertTrue(quality.noisy_resolution("[Plan Activated in Aria|https://lla.atlassian.net/browse/SAC-1]"))
+        self.assertTrue(quality.noisy_resolution("As advised by victoria/ wrong order type/ cancelled"))
+        self.assertFalse(quality.noisy_resolution("Update the enrollment id and retry the step"))
+
+    def test_structured_or_noisy_notes_always_go_to_synthesis_never_pasted(self):
+        from falloutassist_next import procedure
+        from falloutassist_next.jira_specialist import JiraSuggestionSpecialist
+        for comment in ("|Solution applied|Retry/ Failed with Order already exists/ complete the step|",
+                        "=== FIX ===\n1. Update the enrollment ID in Salesforce\n=== END ==="):
+            with self.subTest(comment=comment[:20]):
+                package = procedure.build_package({"key": "SAC-200"}, [source("SAC-1", comment=comment)], {}, STEP, ERROR, {})
+                with patch("falloutassist_next.procedure._invoke_model", return_value={"decline": True, "options": []}) as model:
+                    result = JiraSuggestionSpecialist().invoke({"package": package, "temperature": 0, "timeout": 5,
+                                                                "use_cache": False})
+                model.assert_called_once()
+                self.assertEqual(result["draft"]["steps"], [])
+                self.assertNotEqual(result["draft"].get("reason"), "Structured historical fix")
+
+    def test_matching_sops_are_found_apart_from_the_ticket_search(self):
+        from falloutassist_next import history
+        rows = {
+            "DOC:a:1": {"source_type": "doc", "step": STEP, "error": ERROR, "body": "Update the enrollment ID; Retry",
+                        "summary": "Enrollment SOP", "url": "/api/documents/a/file", "metadata": {}},
+            "DOC:b:1": {"source_type": "doc", "step": "Other step", "error": "HTTP 409: account exists already",
+                        "body": "Close the account", "summary": "Close SOP", "url": "/api/documents/b/file",
+                        "metadata": {}},
+            "DOC:c:1": {"source_type": "doc", "step": STEP, "error": "HTTP 500: server down",
+                        "body": "Restart the server", "summary": "Wrong code", "url": "/api/documents/c/file",
+                        "metadata": {}},
+        }
+        class DB:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql): return [(key,) for key in rows]
+        query = f"Failed Step: {STEP}\nError: {ERROR}"
+        with patch.object(history.storage, "connect", return_value=DB()), \
+             patch.object(history.storage, "source_document", side_effect=lambda key: {**rows[key], "issue_updated": ""}), \
+             patch.object(history.storage, "source_tier", return_value="high"), \
+             patch.object(history.storage, "current_workaround_version", return_value=None), \
+             patch.object(history.storage, "feedback_net", return_value=0), \
+             patch.object(history.storage, "settings", return_value=dict(DEFAULTS)), \
+             patch.object(history, "rank_candidate", side_effect=lambda candidate, *args: candidate):
+            found = history.sop_candidates(query, set())
+            excluded = history.sop_candidates(query, {"DOC:a:1"})
+        self.assertEqual(found[0]["key"], "DOC:a:1")
+        self.assertEqual(found[0]["score"], 1.0)
+        self.assertEqual(found[0]["retrieval_origins"], ["local", "sop"])
+        self.assertNotIn("DOC:c:1", [item["key"] for item in found])
+        self.assertNotIn("DOC:a:1", [item["key"] for item in excluded])
+
+    def test_sop_order_lists_and_index_sheet_suffixes_still_match(self):
+        from falloutassist_next import history
+        self.assertTrue(quality.context_value_matches("order_reason", "Change Plan", "Cancel Insurance, Change Plan"))
+        self.assertFalse(quality.context_value_matches("order_reason", "Port Out", "Cancel Insurance, Change Plan"))
+        self.assertTrue(quality.context_value_matches("order_type", "Change order", "Change / Disconnect"))
+        self.assertFalse(quality.context_value_matches("order_reason", "Order", "Port Order"))
+        error = "14047 | Invalid client plan instance identifier"
+        sop = {"step": "Cancel Installment in Aria", "error": error + "_Port Out",
+               "order_type": "Disconnect", "order_reason": "Cancel Insurance, Change Plan"}
+        context = {"order_type": "Disconnect", "order_reason": "Port Out"}
+        self.assertAlmostEqual(history._sop_match("Cancel Installment in Aria", error, sop, context), 0.81)
+        self.assertEqual(history._sop_match("Cancel Installment in Aria", error,
+                                            {**sop, "order_type": "Change"}, context), 0.0)
+        self.assertEqual(history._sop_match("Cancel Installment in Aria", "1016 | invalid input", sop, context), 0.0)
+        self.assertEqual(history._sop_match("Cancel Installment in Aria", error,
+                                            {**sop, "error": error, "order_reason": "Port Out"}, context), 1.0)
+
+    def test_strong_sop_match_is_a_review_source(self):
+        sop = source("DOC:a:1", type="doc", step="Other step", retrieval_origins=["local", "sop"], sop_match=0.81)
+        weak = {**sop, "key": "DOC:b:1", "sop_match": 0.7}
+        state = {"issue_load_status": "success", "candidates": [sop, weak], "settings": dict(DEFAULTS),
+                 "history": {"query_step": STEP, "query_error": ERROR}, "issue": {"query_text": "x"}}
+        with patch.object(workflow, "source_quality", return_value=("medium", [])), \
+             patch.object(workflow, "routing_source_quality", return_value=("medium", [])):
+            self.assertEqual([item["key"] for item in workflow._review_candidates(state)], ["DOC:a:1"])
+
+    def test_sop_procedure_for_the_failed_step_is_the_evidence(self):
+        body = ("STANDARD OPERATION PROCEDURE\nStep Name: Cancel Addon\nWorkaround to fix:\n- Update the addon OLI\n"
+                "- Retrigger the failed Orchestration Item\n\nOrder Type: Disconnect\nFailed Step: Cancel Installment in Aria\n"
+                "Workaround Steps:\n> Open the msisdn in aria\n> copy the orderitem id\n> retry the failed step\n")
+        quote = "> Open the msisdn in aria\n> copy the orderitem id\n> retry the failed step"
+        self.assertEqual(quality.doc_procedure(body, "Cancel Installment in Aria"), quote)
+        self.assertTrue(quality.doc_procedure(body, "Unknown").startswith("- Update the addon OLI"))
+        sop = source("DOC:a:1", type="doc", step="Cancel Installment in Aria", comment=body)
+        cited = {"decline": False, "steps": [{"source_key": "DOC:a:1", "source_excerpt": quote,
+                 "text": "Open the msisdn in aria; copy the orderitem id; retry the failed step"}]}
+        self.assertEqual(quality.draft_support_reasons([sop], cited), [])
+        partial = {"decline": False, "steps": [{"source_key": "DOC:a:1", "source_excerpt": quote,
+                   "text": "copy the orderitem id; retry the failed step"}]}
+        self.assertNotEqual(quality.draft_support_reasons([sop], partial), [])
+
+    def test_comment_names_an_sop_source_by_title(self):
+        sop = source("DOC:a:1", type="doc", summary="14047 Invalid client plan instance identifier",
+                     url="https://jira.invalid/api/documents/a/file")
+        self.assertEqual(workflow._source_label(sop, "DOC:a:1"), "SOP: 14047 Invalid client plan instance identifier")
+        self.assertEqual(workflow._source_label(source(), "SAC-100"), "SAC-100")
+
+    def test_drafting_prompt_combines_sop_and_jira_sources(self):
+        from falloutassist_next import agent
+        captured = {}
+        class FakeAgent:
+            def invoke(self, payload, config):
+                captured["prompt"] = payload["messages"][0]["content"]
+                return {"structured_response": agent.DraftResponse(decline=True, reason="x", steps=[])}
+        sop = source("DOC:a:1", type="doc", summary="Enrollment SOP", comment="Update the enrollment ID; Retry")
+        with patch.object(agent, "chat_model"), patch.object(agent, "create_agent", return_value=FakeAgent()):
+            agent.draft_fix("Failed Step: x", [source(), sop], 0, False)
+        self.assertIn("- SAC-100 [past Jira ticket]:", captured["prompt"])
+        self.assertIn("- DOC:a:1 [SOP: Enrollment SOP]:", captured["prompt"])
+        self.assertIn("procedure=Update the enrollment ID; Retry", captured["prompt"])
+        self.assertIn("when an SOP covers this failed step and error, follow its procedure", captured["prompt"])
+
+    def test_low_comment_shows_past_notes_in_their_own_panel(self):
+        candidates = [{**source("SAC-1"), "composite_score": .7}, {**source("SAC-2"), "composite_score": .6}]
+        state = {"candidates": candidates, "settings": dict(DEFAULTS), "tier": "low", "draft": {},
+                 "issue": {"key": "SAC-200"}}
+        with patch.object(workflow, "feedback_secret", return_value=""), \
+             patch.object(workflow, "_review_candidates", return_value=candidates):
+            body = workflow._comment(state)["comment_body"]
+        self.assertIn("{panel:title=📝 Notes from similar past tickets (not verified for this ticket)|", body)
+        self.assertIn("|70.0%|", body)
+        self.assertEqual(body.count("{panel:"), body.count("{panel}"))
 
 
 class SourceSelectionTests(unittest.TestCase):
@@ -300,6 +671,50 @@ class SourceSelectionTests(unittest.TestCase):
         selected = plugins._select_resolution_comment(
             issue["fields"], [self.good], STEP, ERROR)
         self.assertEqual(selected["selection_reason"], "excluded_cancelled_ticket")
+
+    def test_cancelled_ticket_keeps_labelled_human_diagnosis_at_medium(self):
+        fields = {"status": {"name": "Cancelled"}, "assignee": {"accountId": "a"}}
+        nokia = ("Hi, @Team\n\nMSISDN Involved: 55500000016\n\nError Message: Provisioning failed\n\n"
+                 "Order Failed: ChangeImsi\n\n"
+                 "Cause: For this issue we need to reprovision the PDMSISDN and CDMSISDN.\n\n"
+                 "System: EDA\n\nCategory: Data Deconciliation\n\n"
+                 "Customer Action: Please request for a reprovision of the PD line.\n\n"
+                 "Nokia action: Orders and line reviewed.\n\n* JT")
+        comments = [
+            {"id": "bot", "body": "Suggested workaround FA-SUGGESTION", "created": "2026-10-27T15:00:00Z"},
+            {"id": "nokia", "body": nokia, "author": {"accountId": "nokia"}, "created": "2026-10-27T21:05:00Z"},
+            {"id": "sac", "body": "The order was cancelled or removed.", "author": {"displayName": "SAC BOT"},
+             "created": "2026-10-28T13:48:00Z"}]
+        selected = plugins._select_resolution_comment(fields, comments, "Nokia IMSI Changeover PD DESIM",
+                                                      "2001 FORMAT ERROR")
+        self.assertEqual(selected["selection_reason"], "cancelled_ticket_diagnosis")
+        self.assertEqual(selected["comment_id"], "nokia")
+        self.assertEqual(selected["tier"], "medium")
+        self.assertIn(plugins.CANCELLED_DIAGNOSIS_REASON, selected["reasons"])
+        self.assertIn("reprovision the PDMSISDN and CDMSISDN", selected["body"])
+        self.assertEqual(selected["body"],
+                         "Cause: For this issue we need to reprovision the PDMSISDN and CDMSISDN.\n"
+                         "Customer Action: Please request for a reprovision of the PD line.")
+        evidence = quality.resolution_evidence(selected["body"])
+        self.assertEqual(evidence.count("Please request for a reprovision"), 1)
+
+    def test_cancelled_ticket_without_cause_and_action_stays_excluded(self):
+        fields = {"status": {"name": "Cancelled"}}
+        for body in ("Order cancelled by the customer.", "Cause: duplicate order\nCustomer Action: NA",
+                     "Customer Action: Please request a reprovision of the PD line."):
+            selected = plugins._select_resolution_comment(
+                fields, [{"id": "1", "body": body, "author": {"accountId": "x"},
+                          "created": "2026-10-27T21:05:00Z"}], STEP, ERROR)
+            self.assertEqual(selected["selection_reason"], "excluded_cancelled_ticket", body)
+            self.assertEqual(selected["cancelled_policy"], plugins.CANCELLED_TICKET_POLICY)
+
+    def test_nokia_processing_node_does_not_change_the_failure(self):
+        error = ("Provisioning failed during rollback due to error  2001  FORMAT ERROR - "
+                 "[Processed by PG Node: prmiedapg01-{}] in task CreateSetCombinedMMTelSubscription.")
+        step = "Nokia IMSI Changeover PD DESIM for SES"
+        self.assertTrue(quality.same_failure(step, error.format(3), {"step": step, "error": error.format(2)}))
+        self.assertFalse(quality.same_failure(step, error.format(3), {
+            "step": step, "error": error.format(2).replace("2001", "2002")}))
 
     def test_newer_strong_assignee_comment_supersedes_older_labelled_resolution(self):
         fields = copy.deepcopy(self.issue["fields"])

@@ -33,70 +33,50 @@ backward compatibility; its user-facing name is **FalloutAssist API key**.
 
 ## Main APIs
 
-| Method | Endpoint | Purpose | External effect |
-| --- | --- | --- | --- |
-| POST | `/api/preview` | Synchronous workaround preview for a Jira key | No Jira posting |
-| POST | `/api/knowledge/jobs` | Submit a queued job for another agent | No posting or remediation |
-| GET | `/api/knowledge/jobs/{job_id}` | Poll proposals, citations and review status | Read only |
-| POST | `/api/scan` | Review tickets selected by the saved inflow JQL | Can post comments when publishing is enabled and all gates pass |
+| Method | Endpoint | Behavior |
+|---|---|---|
+| POST | `/api/preview` | Synchronous, read-only local/MCP review; `local_only:true` explicitly skips MCP |
+| POST | `/api/progressive-reviews` | Queue a durable review; `publish` defaults false |
+| GET | `/api/progressive-reviews/{id}` | Poll `review_status`, `result`, overall status and comment status |
+| GET | `/api/progressive-reviews?issue_key=...&investigation_id=...` | Locate a saved review job |
+| POST | `/api/knowledge/jobs` | Queue one read-only FalloutAssist knowledge package |
+| GET | `/api/knowledge/jobs/{id}` | Poll the downstream job |
+| POST | `/api/scan` | Queue inflow reviews; publishing follows saved settings |
 
-Preview request:
+Example read-only request:
+
+```http
+POST /api/knowledge/jobs
+Authorization: Bearer <falloutassist-api-key>
+Content-Type: application/json
+
+{"issue_key":"SAC-12345"}
+```
+
+The job returns `status_url`. Poll every 2–5 seconds with a bounded client deadline.
+The resulting schema `2.0` package contains one `proposals.falloutassist`, including
+`final_suggestion`, `source_keys`, `source_details`, `retrieval_route`, confidence,
+`review_required`, and `context_summary.related_open_tickets`.
+`ready` means complete, not approved for execution; `may_execute` remains false.
+Knowledge jobs never publish comments. Non-empty legacy `source_keys` are rejected.
+
+For background dashboard review:
 
 ```json
-{"issue_key":"SAC-12345","local_only":false}
+{"issue_key":"SAC-12345","publish":false}
 ```
 
-The default graph retrieves local top K and Rovo MCP top K, deduplicates/fuses
-ranks, and reranks the bounded comparison pool once. Insufficient combined
-evidence invokes the Rovo agent, followed by independent source checks and the
-final evidence gate. `local_only:true` explicitly skips both Rovo integrations.
-The saved `rovo_mcp_always_search:false` setting restores local-first fallback.
+Set `publish:true` only to request a Jira suggestion comment; saved publishing
+settings must also enable posting and disable dry-run. Browser writes require the
+session CSRF token; service requests use the Bearer key.
 
-Knowledge job request:
-
-```bash
-curl --cacert "$FALLOUTASSIST_CA_BUNDLE" \
-  -H "Authorization: Bearer $FALLOUTASSIST_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"issue_key":"SAC-12345"}' \
-  "$FALLOUTASSIST_URL/api/knowledge/jobs"
-```
-
-An accepted job returns HTTP 202:
-
-```json
-{
-  "job_id":"0123456789abcdef0123456789abcdef",
-  "issue_key":"SAC-12345",
-  "status":"queued",
-  "deduplicated":false,
-  "status_url":"/api/knowledge/jobs/0123456789abcdef0123456789abcdef"
-}
-```
-
-Poll the returned `status_url` using the same key every 2–5 seconds, with a bounded
-overall client deadline. Job states are `queued`, `running`, `ready`, `partial`
-and `failed`. A completed FalloutAssist proposal can be available while the
-independent Rovo proposal is pending. A Rovo cache miss schedules its background
-refresh; poll the same job to see the updated proposal. The queued job accepts
-optional `source_keys` containing at most five historical Jira keys.
-
-Important response paths:
-
-| Path inside the polling response | Meaning |
-| --- | --- |
-| `result.proposals.falloutassist.confidence` | High, Medium or Low evidence confidence |
-| `result.proposals.falloutassist.review_required` | Human review is required before acting |
-| `result.proposals.falloutassist.final_suggestion.steps` | Structured steps with exact source keys and excerpts |
-| `result.proposals.falloutassist.retrieval_route` | Actual searches, statuses, reasons, counts and timings |
-| `result.proposals.falloutassist.source_details` | Traceable source IDs/URLs and retrieval origins |
-| `result.proposals.rovo_a2a` | Separate Rovo proposal, source evidence and availability |
-| `result.execution_guidance.may_execute` | Always false: this package does not authorize remediation |
-
-Medium evidence is not downgraded merely because a Rovo fallback failed. Medium
-routed proposals remain review-only. Missing, unverified, contradictory or
-unsupported evidence can produce Low. A `ready` job is a completed package, not
-approval to execute its historical workaround.
+Related open tickets are found using the current ticket's explicit MSISDN,
+BAN-CAN, Salesforce order ID or order number. Lookup results include source URLs,
+status, shared-reference types, execution status and bounded-search information.
+The current issue and completed/cancelled issues are excluded. Unavailable or
+inaccessible context is not reported as a definitive zero. Open tickets never
+qualify as verified resolution procedures. No new lookup endpoint or agent OAuth
+connection is required.
 
 ## Other important APIs: ingestion
 
@@ -169,14 +149,16 @@ Example top-K, routing and scheduler update:
   "routing_min_sources":1,
   "routing_min_llm_relevance":0.75,
   "ingest_interval_minutes":60,
-  "scan_interval_minutes":0
+  "scan_interval_seconds":30
 }
 ```
 
 Send that object with PUT `/api/settings`. Unspecified settings stay unchanged.
 `jira_review_top_k <= rerank_pool_k <= retrieval_top_k` must hold. Retrieval, AI
-and feedback weights must sum to 1. Schedule intervals are minutes; zero disables
-the task. The worker notices schedule changes within its five-second loop.
+and feedback weights must sum to 1. History refresh intervals are minutes;
+new-ticket review intervals are seconds (minimum 30); zero disables either task.
+The older `scan_interval_minutes` setting remains accepted for compatibility.
+The worker notices schedule changes within its five-second loop.
 The Swagger `FalloutAssistSettings` schema lists **all** supported fields,
 including time budgets, cache, confidence, temperature and publishing controls.
 
@@ -200,18 +182,13 @@ secrets are encrypted in application storage.
 
 ## Supporting APIs
 
-Swagger groups these separately from the main and management operations:
+Swagger groups additional endpoints for saved investigations, sources,
+workaround history, named API keys, documents/SOPs, feedback, saved rules, audit and
+browser sessions. Check `/openapi.json` for the exact deployed schema.
 
-- **Documents and SOP APIs:** `/api/documents`, file upload/download, retry indexing and deletion.
-- **Rovo Agent APIs:** `/api/rovo-a2a`, browser connect/callback/disconnect and separate preview.
-- **Supporting APIs:** `/api/sources`, `/api/workarounds`, version evidence/synthesis/outcomes,
-  saved `/api/investigations`, `/api/rules`, `/api/feedback`, `/api/audit` and audit verification.
-
-Rovo OAuth is browser-bound. Start it through the dashboard and complete consent
-in the same browser. The FalloutAssist API key does not replace Atlassian OAuth
-or organization domain approval. File upload uses multipart form data; all form
-fields are listed by Swagger. Document/source deletion and rule approval are
-explicit write operations.
+The independent Rovo agent endpoints `/api/rovo-a2a*` have been removed and return
+404 after deployment. Rovo MCP search remains configured through `/api/connections`.
+The removed agent's token, OAuth and synthesis do not participate in new requests.
 
 ## Error handling
 

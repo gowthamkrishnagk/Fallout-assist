@@ -36,7 +36,10 @@ class FalloutAssistApiTests(unittest.TestCase):
         from fastapi.openapi.models import OpenAPI
         OpenAPI.model_validate(data)
         self.assertEqual(data['info']['title'], 'FalloutAssist API')
+        self.assertFalse(any(path.startswith('/api/rovo-a2a') for path in data['paths']))
+        self.assertNotIn('rovo_agent_budget_seconds', data['components']['schemas']['FalloutAssistSettings']['properties'])
         self.assertEqual(data['paths']['/api/preview']['post']['tags'], ['Main APIs'])
+        self.assertEqual(data['paths']['/api/progressive-reviews']['post']['tags'], ['Main APIs'])
         self.assertEqual(data['paths']['/api/ingestion/status']['get']['tags'], ['Ingestion APIs'])
         self.assertEqual(data['paths']['/api/settings']['put']['tags'], ['Configuration APIs'])
         self.assertEqual(data['paths']['/api/documents']['post']['tags'], ['Documents and SOP APIs'])
@@ -57,12 +60,22 @@ class FalloutAssistApiTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         for key, value in changes.items():
             self.assertEqual(storage.settings()[key], value)
-        self.assertEqual(self.client.put('/api/settings', json=changes).status_code, 403)
+        self.assertEqual(self.client.put('/api/settings', json=changes).status_code, 401)
         self.assertEqual(self.client.put('/api/settings', json=changes,
             headers={'Authorization': 'Bearer invalid'}).status_code, 401)
         invalid = self.client.put('/api/settings', json={'retrieval_top_k': 1}, headers=self.headers)
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(storage.settings()['retrieval_top_k'], 30)
+
+    def test_retired_oauth_endpoints_are_absent_and_old_agent_settings_are_hidden(self):
+        self.assertEqual(self.client.get('/api/rovo-a2a', headers=self.headers).status_code, 404)
+        self.assertEqual(self.client.post('/api/rovo-a2a/preview', json={}, headers=self.headers).status_code, 404)
+        with storage.connect() as db:
+            db.execute("INSERT INTO settings(key,value_json,changed_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                       ('rovo_agent_budget_seconds', '30', storage.utc_now()))
+        self.assertNotIn('rovo_agent_budget_seconds', self.client.get('/api/settings', headers=self.headers).json())
+        result = self.client.post('/api/knowledge/jobs', json={'issue_key':'SAC-100','source_keys':['SAC-101']}, headers=self.headers)
+        self.assertEqual(result.status_code, 400)
 
     def test_service_can_update_jql_and_read_masked_connections(self):
         jql = 'project = SAC AND status in (Resolved, Closed)'
@@ -71,6 +84,38 @@ class FalloutAssistApiTests(unittest.TestCase):
         self.assertEqual(result.json()['values']['JIRA_INGEST_JQL'], jql)
         self.assertTrue(result.json()['secrets']['KNOWLEDGE_ROUTER_API_KEY'])
         self.assertNotIn(API_KEY, result.text)
+
+    def test_agent_chat_endpoint_uses_read_only_chat_service(self):
+        from falloutassist_next import agent_chat
+        expected = {'answer': 'Review queued', 'issue_key': 'SAC-123',
+                    'job': {'id': 'a' * 32, 'issue_key': 'SAC-123', 'status': 'queued'}}
+        with patch.object(agent_chat, 'respond', return_value=expected) as respond:
+            result = self.client.post('/api/agent-chat', json={'message': 'SAC-123'}, headers=self.headers)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json(), expected)
+            respond.assert_called_once_with('SAC-123', '', '', 'falloutassist_api')
+
+    def test_terra_configuration_masks_key_and_rejects_bad_effort(self):
+        changes = {'CHAT_PROVIDER': 'openai', 'OPENAI_CHAT_MODEL': 'gpt-6.1-terra',
+                   'OPENAI_CHAT_REASONING_EFFORT': 'low', 'OPENAI_API_KEY': 'test-secret-key'}
+        result = self.client.put('/api/connections', json=changes, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['values']['CHAT_PROVIDER'], 'openai')
+        self.assertTrue(result.json()['secrets']['OPENAI_API_KEY'])
+        self.assertNotIn('test-secret-key', result.text)
+        bad = self.client.put('/api/connections', json={'OPENAI_CHAT_REASONING_EFFORT': 'unsupported'}, headers=self.headers)
+        self.assertEqual(bad.status_code, 400)
+
+    def test_azure_terra_settings_are_masked_and_validated(self):
+        changes = {'CHAT_PROVIDER': 'azure_responses', 'AZURE_RESPONSES_ENDPOINT': 'https://example.openai.azure.com',
+                   'AZURE_RESPONSES_DEPLOYMENT': 'team-terra', 'AZURE_RESPONSES_REASONING_EFFORT': 'low',
+                   'AZURE_RESPONSES_API_KEY': 'azure-secret'}
+        result = self.client.put('/api/connections', json=changes, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()['secrets']['AZURE_RESPONSES_API_KEY'])
+        self.assertNotIn('azure-secret', result.text)
+        invalid = self.client.put('/api/connections', json={'AZURE_RESPONSES_ENDPOINT': 'https://example.com/openai/v1'}, headers=self.headers)
+        self.assertEqual(invalid.status_code, 400)
 
     def test_saving_a_replacement_key_revokes_the_previous_key(self):
         replacement = 'replacement-falloutassist-key-for-tests-only'
@@ -106,7 +151,38 @@ class FalloutAssistApiTests(unittest.TestCase):
             response = self.client.post('/api/knowledge/jobs', json={'issue_key': 'sac-100'}, headers=self.headers)
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json()['status_url'], '/api/knowledge/jobs/' + 'a' * 32)
-            submit.assert_called_once_with('SAC-100', [], 'knowledge_agent')
+            submit.assert_called_once_with('SAC-100', 'knowledge_agent')
+
+    def test_progressive_preview_returns_partial_results_without_posting(self):
+        partial = {'id': 'a' * 32, 'issue_key': 'SAC-100', 'status': 'running',
+                   'review_status': 'completed', 'result': {'comment_body': 'Local fix'},
+                   'comment_status': 'not_requested'}
+        with patch.object(web.progressive_reviews, 'submit', return_value=partial) as submit:
+            response = self.client.post('/api/progressive-reviews', json={'issue_key': 'SAC-100'}, headers=self.headers)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()['result']['comment_body'], 'Local fix')
+            submit.assert_called_once_with('SAC-100', 'falloutassist_api', publish=False)
+            submit.reset_mock()
+            response = self.client.post('/api/progressive-reviews', json={'issue_key': 'SAC-100', 'publish': True},
+                                        headers=self.headers)
+            self.assertEqual(response.status_code, 202)
+            submit.assert_called_once_with('SAC-100', 'falloutassist_api', publish=True)
+            submit.reset_mock()
+            response = self.client.post('/api/progressive-reviews', json={'issue_key': 'SAC-100', 'publish': 'yes'},
+                                        headers=self.headers)
+            self.assertEqual(response.status_code, 400)
+            submit.assert_not_called()
+        with patch.object(web.progressive_reviews, 'public_job', return_value=partial), \
+             patch.object(web.progressive_reviews, 'dispatch'):
+            response = self.client.get('/api/progressive-reviews/' + 'a' * 32, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['review_status'], 'completed')
+        with patch.object(storage, 'progressive_review_for_investigation', return_value='a' * 32), \
+             patch.object(web.progressive_reviews, 'public_job', return_value=partial):
+            response = self.client.get('/api/progressive-reviews', params={
+                'issue_key': 'SAC-100', 'investigation_id': 'b' * 32}, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['job']['id'], 'a' * 32)
 
 
 if __name__ == '__main__':
