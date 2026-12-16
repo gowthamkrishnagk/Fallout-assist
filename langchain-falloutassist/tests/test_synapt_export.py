@@ -6,35 +6,35 @@ from pathlib import Path
 from falloutassist_next import synapt_export as se
 
 META = {
-    "source": "ticket", "key": "SAC-234948", "url": "https://lla.atlassian.net/browse/SAC-234948",
+    "source": "ticket", "key": "SAC-900101", "url": "https://example.atlassian.net/browse/SAC-900101",
     "status": "Closed", "updated_ts": 1780844359.7, "is_assignee": "True",
     "step": "Cancel Addon WITH PRORATION in Aria",
     "error": "14047 | Invalid client plan instance identifier",
     "order_type": "Change", "order_reason": "Change Plan",
-    "summary": "ORDER_FALLOUT: 17879305212 - Order: 08954676 (Order Id: 801Pl00001c9kBiIAI)",
+    "summary": "ORDER_FALLOUT: 17875550107 - Order: 09000001 (Order Id: 801Xx00000DEMO1AAA)",
     "assignee": "Some Person", "comment_author": "Some Person",
     "comment_body": ("=== FIX ===\nRoot Cause: stale ReliesOn item\n"
-                     "# Open order 801Pl00001c9kBiIAI and the item for 17879305212.\n"
+                     "# Open order 801Xx00000DEMO1AAA and the item for 17875550107.\n"
                      "# Change its Action field to Disconnect.\n"
-                     "# Retry; see SAC-231619 if it repeats. Mail ops@example.com\n=== END ==="),
+                     "# Retry; see SAC-900102 if it repeats. Mail ops@example.com\n=== END ==="),
     "wa_system": "", "wa_customer": "", "wa_category": "", "wa_cause": "", "wa_solution": "",
 }
 
 
 class ScrubTests(unittest.TestCase):
     def test_placeholders(self):
-        out = se.scrub("Order 801Pl00001c9kBiIAI msisdn 17879305212 mail a.b@x.com ip 10.1.2.3")
+        out = se.scrub("Order 801Xx00000DEMO1AAA msisdn 17875550107 mail a.b@x.com ip 10.1.2.3")
         self.assertEqual(out, "Order <SF_ID> msisdn <NUMBER> mail <EMAIL> ip <IP>")
 
     def test_keeps_ticket_keys_codes_and_words(self):
-        text = "see SAC-231619, error 14047, step 3, ResourceId and FulfilmentRequestLine"
+        text = "see SAC-900102, error 14047, step 3, ResourceId and FulfilmentRequestLine"
         self.assertEqual(se.scrub(text), text)
 
     def test_hyphenated_account_number_scrubbed(self):
-        self.assertEqual(se.scrub("BAN CAN 123456-20003557"), "BAN CAN <NUMBER>-<NUMBER>")
+        self.assertEqual(se.scrub("BAN CAN 123456-20000001"), "BAN CAN <NUMBER>-<NUMBER>")
 
     def test_sf_id_inside_soql_keeps_query_readable(self):
-        soql = "WHERE OrderId__c = '8014X0000068yJsQAI'"
+        soql = "WHERE OrderId__c = '801Xx00000DEMO2AAA'"
         self.assertEqual(se.scrub(soql), "WHERE OrderId__c = '<SF_ID>'")
 
 
@@ -50,30 +50,30 @@ class RenderTests(unittest.TestCase):
         self.assertIn("2. Change its Action field to Disconnect.", self.doc)
 
     def test_no_identifiers_or_people(self):
-        for leaked in ("801Pl00001c9kBiIAI", "17879305212", "08954676", "ops@example.com",
+        for leaked in ("801Xx00000DEMO1AAA", "17875550107", "09000001", "ops@example.com",
                        "Some Person"):
             self.assertNotIn(leaked, self.doc)
 
     def test_provenance_kept(self):
-        self.assertIn("SAC-234948 (https://lla.atlassian.net/browse/SAC-234948)", self.doc)
-        self.assertIn("SAC-231619", self.doc)
+        self.assertIn("SAC-900101 (https://example.atlassian.net/browse/SAC-900101)", self.doc)
+        self.assertIn("SAC-900102", self.doc)
 
     def test_pasted_table_uses_parsed_fields_not_raw_rows(self):
         meta = {**META, "comment_body": (
             "=== FIX ===\nRoot Cause: reserved MSISDN\n# Changed line status and retried\n"
-            "|BAN CAN|123456-20003557| |MSISDN|17879305212| |Cause|reserved MSISDN| "
+            "|BAN CAN|123456-20000001| |MSISDN|17875550107| |Cause|reserved MSISDN| "
             "|Solution applied|Network deep clean up then retry|\n=== END ==="),
             "wa_solution": "Network deep clean up then retry"}
         doc = se.render(meta)
         self.assertNotIn("|BAN", doc)
-        self.assertNotIn("20003557", doc)
+        self.assertNotIn("20000001", doc)
         self.assertIn("1. Changed line status and retried", doc)
         self.assertIn("Network deep clean up then retry", doc)
 
     def test_ingest_args_never_expire(self):
         args = se.ingest_args(META, self.doc)
         self.assertEqual((args["document_type"], args["has_ttl"], args["filename"]),
-                         ("sop", False, "SAC-234948.md"))
+                         ("sop", False, "SAC-900101.md"))
 
     def test_fixed_graph_schema_sent(self):
         args = se.ingest_args(META, self.doc)
@@ -96,8 +96,8 @@ class SelectionTests(unittest.TestCase):
         weak = {**META, "comment_body": "done", "comment_index": 1}
         empty = {**META, "key": "SAC-1", "comment_body": "fixed"}
         best = se.best_per_ticket([weak, META, empty])
-        self.assertEqual({m["key"] for m in best}, {"SAC-234948", "SAC-1"})
-        self.assertIn("=== FIX ===", next(m for m in best if m["key"] == "SAC-234948")["comment_body"])
+        self.assertEqual({m["key"] for m in best}, {"SAC-900101", "SAC-1"})
+        self.assertIn("=== FIX ===", next(m for m in best if m["key"] == "SAC-900101")["comment_body"])
         self.assertEqual(se.usable(empty), (False, "no actionable resolution"))
 
     def test_dry_run_is_incremental_and_never_pushes(self):
@@ -106,8 +106,8 @@ class SelectionTests(unittest.TestCase):
             first = se.export([META], out)
             self.assertEqual((first["written"], first["pushed"]), (1, 0))
             manifest = json.loads((out / "manifest.json").read_text("utf-8"))
-            self.assertFalse(manifest["SAC-234948"]["pushed"])
-            self.assertTrue((out / "docs" / "SAC-234948.md").exists())
+            self.assertFalse(manifest["SAC-900101"]["pushed"])
+            self.assertTrue((out / "docs" / "SAC-900101.md").exists())
 
 
 BOT_BODY = ("h3. 🔴 A required system was unavailable {color:#DE350B}*No fix is suggested. "
@@ -142,7 +142,7 @@ class BudgetTests(unittest.TestCase):
         for must in ("## Failure signature", "- Error: Provisioning rolled back",
                      "1. Change the line status to reserved.",
                      "2. Ask Nokia for a network deep clean-up.", "3. Retry the failed step.",
-                     "SAC-234948"):
+                     "SAC-900101"):
             self.assertIn(must, doc)
 
 

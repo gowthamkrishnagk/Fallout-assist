@@ -126,6 +126,54 @@ History refresh uses minutes; inflow review uses seconds with a minimum of 30.
 Zero disables a task. Scans enqueue work rather than blocking on a complete review.
 Queue wait, Jira response time and load affect the actual review cadence.
 
+### Knowledge writer (Synapt), replacing the 8010-index hourly sync
+
+`falloutassist_next/knowledge_writer.py` sends resolved tickets to Synapt without
+reading the 8010 index. `ticket_index.py` rebuilds the same per-comment records from
+Jira with the 8010 ingest code copied verbatim (`falloutassist_next/legacy8010/`;
+`tests/test_legacy8010_parity.py` fails if it drifts from the repository-root
+`ingest.py`, `textclean.py` and `watable.py`). Documents are rendered by
+`synapt_export`, so they match what the old sync sent, byte for byte.
+
+1. Set `KNOWLEDGE_INGEST_JQL` in the host `.env` to the 8010 `workaround_finder.ingest_jql`
+   (falls back to `JIRA_INGEST_JQL`).
+2. Import what the old sync already sent, so it is not sent again:
+   `python -m falloutassist_next.knowledge_writer --import-manifest data/synapt_sync/manifest.json`
+3. Keep the old cut-off: `python -m falloutassist_next.knowledge_writer --dry-run --since 2026-12-11T18:40:00+00:00`
+   (the first run reads the whole JQL into `ticket_index`). Check `--status`: `queued`
+   should be only tickets the old sync had not sent yet.
+4. Stop the old timer (`systemctl --user disable --now falloutassist-synapt-sync.timer`), then set
+   `knowledge_writer_mode` to `push`. The worker runs it every `knowledge_writer_interval_minutes`;
+   on a host without the worker, run `python -m falloutassist_next.knowledge_writer` from a timer.
+5. History: `--backfill --limit 500` queues older tickets at priority 1; new tickets always go first.
+
+**Two Synapt providers.** Set both IDs under Connections → Synapt context providers. The page checks an
+ID with Synapt before saving it. An empty ID sends nothing to that provider.
+
+- *Resolved tickets*: expire `synapt_ticket_ttl_days` after the ticket was resolved (0 = never).
+  Synapt fixes the expiry when a document is sent, so set this **before** switching to push.
+- *SOPs*: every uploaded document is sent in parts of up to 900 characters, always with `has_ttl=false`.
+  To replace an SOP, delete it and upload the new file. Synapt keeps the old copy; searches ignore it.
+
+Changing an ID sends the newest text of every document again to the new provider. While
+`SYNAPT_PROVIDER_ID` is still in `.env`, ticket searches read that provider as well; remove it to retire
+the original one. The first run after this upgrade reads the whole Jira query again, to learn when
+each ticket was resolved.
+
+**Cleaning.** `synapt_clean.py` removes phone numbers, Jira mentions, @names, UUIDs and the names of
+known staff before a document is queued. Anything that may still be a person's name is held, not
+sent. An admin reviews it under Overview → Synapt documents → Held for review. Rules cannot recognise
+a customer's name in plain prose. After changing a rule, raise `CLEAN_VERSION`: waiting documents
+are cleaned again, and none cleaned by older rules is sent.
+
+**Where is a ticket?** Enter its key under Overview → Synapt documents to see each step, from reading
+Jira to `trident_ingest_status`. Traces never contain document text. With `langfuse_enabled`, each
+document version is also copied to Langfuse as `synapt-ingest KEY vN`; if Langfuse is down, ingest
+carries on and the copy is retried on the next run.
+
+Edited fixes are sent as `KEY.vN.md` (Synapt cannot update or delete). Ops raises alerts for
+dead or rejected documents, send errors, a queue older than 24 h and unconfirmed ingest jobs.
+
 ## 6. Downstream knowledge-agent procedure
 
 Generate and copy a named FalloutAssist API key. Submit

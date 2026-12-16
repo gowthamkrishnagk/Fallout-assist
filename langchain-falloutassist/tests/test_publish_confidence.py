@@ -17,12 +17,12 @@ class PublishConfidenceTests(unittest.TestCase):
     def test_medium_confidence_comment_contains_action_and_review_caveat(self):
         step = {
             "text": "Resolve the failed create order, then resend the ChangeMsisdn order.",
-            "source_key": "SAC-260275",
+            "source_key": "SAC-900104",
             "source_excerpt": "Resolve the create order, then send the ChangeMsisdn order.",
         }
         state = {
             "settings": {"public_base_url": "https://falloutassist.example"},
-            "issue": {"key": "SAC-260434"},
+            "issue": {"key": "SAC-900105"},
             "rule": None,
             "tier": "medium",
             "draft": {"decline": False, "steps": [step]},
@@ -30,7 +30,7 @@ class PublishConfidenceTests(unittest.TestCase):
                 "confidence": "medium", "draft": {"decline": False, "steps": [step]},
             },
             "candidates": [{
-                "key": "SAC-260275", "url": "https://jira.example/browse/SAC-260275",
+                "key": "SAC-900104", "url": "https://jira.example/browse/SAC-900104",
                 "composite_score": 0.875,
             }],
             "history": {},
@@ -55,12 +55,13 @@ class PublishConfidenceTests(unittest.TestCase):
             "settings": {"publish_enabled": True, "dry_run": False,
                          "public_base_url": "https://falloutassist.example"},
             "publish_requested": True, "tier": "low", "id": "review-id",
-            "issue_key": "SAC-260434", "actor": "tester",
-            "issue": {"key": "SAC-260434", "updated": "2026-10-20T12:00:00Z"},
+            "issue_key": "SAC-900105", "actor": "tester",
+            "issue": {"key": "SAC-900105", "updated": "2026-10-20T12:00:00Z"},
             "comment_body": "Low confidence: human review required", "review_required": True,
         }
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication"), \
              patch.object(workflow.storage, "update_investigation_status") as update, \
              patch.object(workflow.storage, "audit"), \
@@ -72,19 +73,20 @@ class PublishConfidenceTests(unittest.TestCase):
 
         self.assertEqual(result, {"status": "published", "comment_id": "comment-123"})
         update.assert_called_once_with("review-id", "published")
-        jira.publish_comment.assert_called_once_with("SAC-260434", state["comment_body"], "")
+        jira.publish_comment.assert_called_once_with("SAC-900105", state["comment_body"], "")
 
     def test_medium_confidence_publishes_when_scan_publishing_is_enabled(self):
         state = {
             "settings": {"publish_enabled": True, "dry_run": False,
                          "public_base_url": "https://falloutassist.example"},
             "publish_requested": True, "tier": "medium", "id": "publish-id", "review_required": True,
-            "issue_key": "SAC-260434", "actor": "tester",
-            "issue": {"key": "SAC-260434", "updated": "2026-10-20T12:00:00Z"},
+            "issue_key": "SAC-900105", "actor": "tester",
+            "issue": {"key": "SAC-900105", "updated": "2026-10-20T12:00:00Z"},
             "comment_body": "Suggested workaround — medium confidence",
         }
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication") as save_publication, \
              patch.object(workflow.storage, "update_investigation_status") as update, \
              patch.object(workflow.storage, "audit"), \
@@ -96,7 +98,7 @@ class PublishConfidenceTests(unittest.TestCase):
             result = workflow._publish(state)
 
         self.assertEqual(result, {"status": "published", "comment_id": "comment-123"})
-        jira.publish_comment.assert_called_once_with("SAC-260434", state["comment_body"], "")
+        jira.publish_comment.assert_called_once_with("SAC-900105", state["comment_body"], "")
         save_publication.assert_called_once()
         update.assert_called_once_with("publish-id", "published")
 
@@ -105,11 +107,12 @@ class PublishConfidenceTests(unittest.TestCase):
                               "public_base_url": "https://falloutassist.example"},
                  "publish_requested": True, "tier": "low", "review_required": True,
                  "routing_applied": True, "deadline": monotonic() - 1,
-                 "id": "timeout-id", "issue_key": "SAC-260434", "actor": "tester",
-                 "issue": {"key": "SAC-260434", "updated": "2026-10-20T12:00:00Z"},
+                 "id": "timeout-id", "issue_key": "SAC-900105", "actor": "tester",
+                 "issue": {"key": "SAC-900105", "updated": "2026-10-20T12:00:00Z"},
                  "comment_body": "Low confidence: human review required"}
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication"), \
              patch.object(workflow.storage, "update_investigation_status"), \
              patch.object(workflow.storage, "audit"), \
@@ -123,7 +126,7 @@ class PublishConfidenceTests(unittest.TestCase):
     def test_disabling_publishing_while_progressive_review_runs_prevents_write(self):
         state = {"settings": {"publish_enabled": True, "dry_run": False},
                  "publish_requested": True, "recheck_publish_settings": True,
-                 "issue_key": "SAC-260434"}
+                 "issue_key": "SAC-900105"}
         with patch.object(workflow.storage, "settings", return_value={"publish_enabled": False, "dry_run": False}), \
              patch.object(workflow, "_jira") as jira:
             result = workflow._publish_impl(state)

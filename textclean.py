@@ -46,7 +46,7 @@ def clean_text(text: str) -> str:
     #
     # Bounded by NON-DIGITS, not by \b. A word boundary needs a word/non-word transition,
     # but letters and digits are both word characters — so '\b\d{6,}\b' never matched an
-    # MSISDN glued to a word, and 'MobileVoice19392021851' kept its number. That split one
+    # MSISDN glued to a word, and 'MobileVoice19395550103' kept its number. That split one
     # failure into 42 apparent singletons ('Subscribed Service MobileVoice<msisdn> cannot
     # be unblocked'), because every ticket carried a different subscriber. This form
     # matches any maximal run of 6+ digits wherever it sits, and is a strict superset of
@@ -91,7 +91,7 @@ def clean_error_text(text: str) -> str:
 
 
 # Comments that merely point at another ticket ("duplicate, please refer to
-# SAC-231619") are not workarounds — they must be followed to the real fix or
+# SAC-900102") are not workarounds — they must be followed to the real fix or
 # dropped, never shown as a resolution.
 _POINTER_RE = re.compile(
     r'duplicat\w*'
@@ -107,7 +107,7 @@ _TICKET_REF_RE = re.compile(r'browse/([A-Za-z]+-\d+)|\b([A-Z]{2,}-\d{3,})\b')
 
 def is_pointer_comment(body: str) -> bool:
     """True when a comment just points to another ticket instead of describing a
-    fix (e.g. 'duplicated ticket please refer to SAC-231619'). Requires both a
+    fix (e.g. 'duplicated ticket please refer to SAC-900102'). Requires both a
     pointer phrase AND a ticket reference, to avoid flagging a real fix that merely
     mentions a ticket in passing."""
     if not body:
@@ -137,7 +137,7 @@ def extract_fix_block(body: str) -> str:
 
 
 def referenced_ticket(body: str) -> str:
-    """Extract the referenced ticket key from a pointer comment ('...SAC-231619'),
+    """Extract the referenced ticket key from a pointer comment ('...SAC-900102'),
     uppercased, or '' if none found."""
     if not body:
         return ""

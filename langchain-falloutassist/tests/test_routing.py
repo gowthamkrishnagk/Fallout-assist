@@ -231,7 +231,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["routing_assessment"]["status"], "ambiguous")
         self.assertTrue(result["review_required"])
         self.assertNotEqual(result["tier"], "high")
-        self.assertIn("Manual review required", self.jira.publish_comment.call_args.args[1])
+        self.assertIn("Human review required", self.jira.publish_comment.call_args.args[1])
 
     def test_mcp_timeout_keeps_useful_local_candidates(self):
         self.jira.search_local_history.return_value["candidates"] = [source(test_relevance=.3)]
@@ -245,7 +245,7 @@ class RoutingTests(unittest.TestCase):
         result = self.run_case(publish=True)
         self.jira.search_rovo_candidates.assert_called_once()
         self.assertEqual(result["tier"], "low")
-        self.assertEqual(result["status"], "published")
+        self.assertEqual(result["status"], "deferred")      # a timeout: reviewed again before it is posted
         self.assertIn("Human review required", result["comment_body"])
 
     def test_local_only_preserves_explicit_opt_out(self):

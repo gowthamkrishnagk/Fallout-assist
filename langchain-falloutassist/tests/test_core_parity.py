@@ -27,7 +27,7 @@ class CoreParityTests(unittest.TestCase):
             "created": "2026-10-27T20:11:47.510-0400", "resolutiondate": "2026-10-27T20:59:38.694-0400",
             "reporter": {"accountId": "bot", "displayName": "SAC BOT"}, "labels": ["STEP_item-1"],
             context.FIELDS["step"]: step, context.FIELDS["error"]: old,
-            "comment": {"comments": [{"id": "5770923", "author": {"accountId": "bot"},
+            "comment": {"comments": [{"id": "1000001", "author": {"accountId": "bot"},
                 "created": "2026-10-27T20:59:18.334-0400",
                 "body": "Update from Salesforce:\nOrderStepId: item-1\nPR_Error_Description__c: " + error +
                         "\nLastModifiedDate: 2026-10-28T00:57:37.000+0000\nThis data was updated by the LCPR Order Fallout Tickets Bot."}]}}}
@@ -35,7 +35,7 @@ class CoreParityTests(unittest.TestCase):
         self.assertFalse(quality.same_failure(step, current, {"step": step, "error": old}))
         _, observed_step, observed_error = plugins._query(issue)
         self.assertTrue(quality.same_failure(step, current, {"step": observed_step, "error": observed_error}))
-        self.assertEqual(context.extract(issue)["origins"]["error"]["comment_id"], "5770923")
+        self.assertEqual(context.extract(issue)["origins"]["error"]["comment_id"], "1000001")
         self.assertEqual(quality.source_quality("ticket", {"step": step, "error": observed_error}, body)[0], "high")
         # The live comment renders each field as a bold list item; it must still be selected.
         comment = issue["fields"]["comment"]["comments"][0]
@@ -43,7 +43,7 @@ class CoreParityTests(unittest.TestCase):
                            "\n- *LastModifiedDate*: 2026-10-28T00:57:37.000+0000\n"
                            "This data was updated by the LCPR Order Fallout Tickets Bot.")
         self.assertEqual(context.extract(issue)["values"]["error"], error)
-        self.assertEqual(context.extract(issue)["origins"]["error"]["comment_id"], "5770923")
+        self.assertEqual(context.extract(issue)["origins"]["error"]["comment_id"], "1000001")
         self.assertEqual(context.extract(issue)["values"]["error_code"], "36502")
 
     def test_keyword_nudge_does_not_outrank_a_documented_resolution(self):

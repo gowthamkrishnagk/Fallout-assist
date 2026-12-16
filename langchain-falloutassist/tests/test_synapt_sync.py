@@ -12,11 +12,11 @@ BODY = ("=== FIX ===\nRoot Cause: stale ReliesOn item\n# Open the ReliesOn item.
 
 
 def ticket(key, updated_ts, body=BODY, step="Cancel Addon WITH PRORATION in Aria"):
-    return {"source": "ticket", "key": key, "url": f"https://lla.atlassian.net/browse/{key}",
+    return {"source": "ticket", "key": key, "url": f"https://example.atlassian.net/browse/{key}",
             "status": "Closed", "updated_ts": float(updated_ts), "is_assignee": "True",
             "step": step, "error": "ReliesOn item should be disconnected",
             "order_type": "Change", "order_reason": "Change Plan", "comment_body": body,
-            "summary": "ORDER_FALLOUT: 17879305212", "assignee": "Someone"}
+            "summary": "ORDER_FALLOUT: 17875550107", "assignee": "Someone"}
 
 
 def make_index(path: Path, metas: list[dict]) -> None:

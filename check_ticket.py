@@ -1,8 +1,8 @@
 """Inspect what a Jira ticket actually stored in the index, and what wins a
 search for a given error. Run on the SERVER (same machine as the live index):
 
-    py check_ticket.py SAC-234948
-    py check_ticket.py SAC-234948 "ReliesOn item should be disconnected"
+    py check_ticket.py SAC-900101
+    py check_ticket.py SAC-900101 "ReliesOn item should be disconnected"
 
 Shows the ticket's stored step/error metadata, then (if an error string is
 given) the top search matches so you can see whether the right ticket ranks.
@@ -17,7 +17,7 @@ cfg        = json.loads(Path("config.json").read_text(encoding="utf-8"))
 index_path = str(Path(cfg["workaround_finder"]["index_path"]))
 embed_model = cfg["embed"]["model"]
 
-key       = sys.argv[1] if len(sys.argv) > 1 else "SAC-234948"
+key       = sys.argv[1] if len(sys.argv) > 1 else "SAC-900101"
 query_err = sys.argv[2] if len(sys.argv) > 2 else ""
 
 client = chromadb.PersistentClient(path=index_path)

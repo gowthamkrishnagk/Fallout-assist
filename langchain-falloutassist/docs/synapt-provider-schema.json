@@ -9,7 +9,7 @@
     "RootCause": "Why the failure happened, as stated in the Cause section.",
     "WorkaroundStep": "One numbered action from the Workaround steps section, kept in order.",
     "System": "Platform involved or modified by the fix: Salesforce, Aria, Matrixx, Nokia, MDM.",
-    "JiraTicket": "Source Jira ticket key, e.g. SAC-234948."
+    "JiraTicket": "Source Jira ticket key, e.g. SAC-900101."
   },
   "relationship_types": {
     "FAILED_AT": "FailureSignature -> FailedStep",

@@ -37,8 +37,8 @@ def _sig(meta: dict) -> str:
 
     Runs the values through the SHARED cleaner, not a bare lowercase. _norm() alone left
     timestamps and letter-glued MSISDNs in place, so two tickets hitting the same failure
-    landed in different buckets ('...MobileVoice17875170498...' vs
-    '...MobileVoice17873782225...'). Measured effect of that: 1320 buckets of which 989
+    landed in different buckets ('...MobileVoice17875550101...' vs
+    '...MobileVoice17875550102...'). Measured effect of that: 1320 buckets of which 989
     held a SINGLE ticket, so expand() found no siblings for most queries and this whole
     layer did nothing. On the canonical cleaner: 683 buckets, 363 singletons.
 

@@ -30,7 +30,7 @@ Eight rows, label and value, in this order:
 
 ```
 |Order Type Failed|Change order|
-|BAN CAN|962300000|
+|BAN CAN|900000000|
 |MSISDN|17875550100|
 |Cause|Device protection was not mapped under the device|
 |Category|BYOD Change|

@@ -125,7 +125,8 @@ def _run(job_id: str) -> None:
         job = storage.progressive_review(job_id)
         comment_status = ("published" if result.get("status") in {"published", "unchanged"} else
                           "failed" if result.get("status") == "publish_failed" else "not_requested")
-        if result.get("investigation_id") and comment_status != "failed":
+        # A deferred review leaves no scan record, so the next scan reviews the ticket again.
+        if result.get("investigation_id") and comment_status != "failed" and result.get("status") != "deferred":
             try:
                 _update_scan_record(job, result)
             except Exception as exc:

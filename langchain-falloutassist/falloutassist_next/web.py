@@ -22,7 +22,7 @@ from requests import HTTPError, RequestException
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import documents, storage, knowledge_router, progressive_reviews, api_docs, sop_bundle, ops
-from . import fallout_analytics
+from . import fallout_analytics, resolution_page
 from .config import PROJECT_DIR, config_value, database_backend, feedback_secret, session_secret
 from .plugins import ISSUE_KEY, JiraPlugin, registry
 from .specialist_registry import specialist_registry
@@ -38,7 +38,9 @@ async def lifespan(_: FastAPI):
     _bootstrap_admin_from_environment()
     knowledge_router.resume_pending()
     progressive_reviews.dispatch()
+    preparing = ops.prepare_long_windows()
     yield
+    preparing.join(timeout=5)      # let it close the database before the process ends
 
 
 app = FastAPI(title="FalloutAssist API", lifespan=lifespan)
@@ -566,9 +568,41 @@ def investigation(investigation_id: str, _: dict = Depends(_viewer)):
 @app.get("/api/ops/overview")
 def ops_overview(hours: int = 24, _: dict = Depends(_viewer)):
     """Read-only monitoring summary and derived alerts for a time window."""
-    if not 1 <= hours <= 720:
-        raise HTTPException(400, "hours must be between 1 and 720")
-    return ops.overview(hours)
+    if not 1 <= hours <= 2160:
+        raise HTTPException(400, "hours must be between 1 and 2160")
+    return ops.live_overview(hours)
+
+
+@app.get("/api/ops/synapt-documents")
+def ops_synapt_documents(key: str = "", status: str = "", limit: int = 50, user: dict = Depends(_viewer)):
+    """Documents for Synapt and, for one ticket key, where it is and its ingest trace."""
+    from . import knowledge_writer
+    if not 1 <= limit <= 200:
+        raise HTTPException(400, "limit must be between 1 and 200")
+    if key.strip():
+        return knowledge_writer.where_is(key[:45])
+    # Held text may contain personal data, so only admins, who review it, receive it.
+    return {"documents": knowledge_writer.documents(status=status[:20], limit=limit,
+                                                    with_content=user["role"] == "admin")}
+
+
+@app.post("/api/ops/synapt-documents/{document_id}/review")
+def ops_review_synapt_document(document_id: str, body: dict, request: Request, admin: dict = Depends(_admin)):
+    """Approve (optionally corrected) or decline a document held for review."""
+    _check_csrf(request)
+    from . import knowledge_writer
+    content = body.get("content")
+    if content is not None and not isinstance(content, str):
+        raise HTTPException(400, "content must be text")
+    try:
+        return knowledge_writer.review(document_id, str(body.get("action", "")), admin["email"],
+                                       str(body.get("content_hash", "")), content)
+    except KeyError:
+        raise HTTPException(404, "Document not found") from None
+    except knowledge_writer.ReviewConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.get("/api/ops/investigations")
@@ -683,6 +717,23 @@ def clear_semantic_cache(request: Request, admin: dict = Depends(_admin)):
     return {"ok": True}
 
 
+def _check_synapt_provider(provider: str) -> dict:
+    from . import synapt
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", provider):
+        raise HTTPException(400, "A Synapt provider ID may contain only letters, digits and _ . : -")
+    try:
+        return synapt.check_provider(provider)
+    except synapt.SynaptError as exc:
+        raise HTTPException(400, f"Synapt did not accept provider {provider}: {str(exc)[:200]}") from exc
+
+
+@app.post("/api/connections/test-synapt")
+def test_synapt_provider(body: dict, request: Request, _: dict = Depends(_admin)):
+    """Read a Synapt provider's document count, to check its ID and our access."""
+    _check_csrf(request)
+    return _check_synapt_provider(str(body.get("provider_id", "")).strip())
+
+
 @app.post("/api/connections/test-jql")
 def test_jql(body: dict, request: Request, _: dict = Depends(_admin)):
     _check_csrf(request)
@@ -717,6 +768,12 @@ def test_jql(body: dict, request: Request, _: dict = Depends(_admin)):
 @app.put("/api/connections")
 def put_connections(body: dict, request: Request, admin: dict = Depends(_admin)):
     _check_csrf(request)
+    saved = storage.connection_snapshot()["values"]
+    for key in ("SYNAPT_TICKET_PROVIDER_ID", "SYNAPT_SOP_PROVIDER_ID"):
+        provider = body.get(key)
+        # A mistyped id would send documents, which cannot be deleted, to the wrong place.
+        if isinstance(provider, str) and provider.strip() and provider.strip() != saved.get(key):
+            _check_synapt_provider(provider.strip())
     try:
         return storage.update_connection_config(body, admin["email"])
     except ValueError as exc:
@@ -972,13 +1029,17 @@ def resolution_template(token: str, request: Request):
     data = _signed(token)
     if data["vote"] != "format":
         raise HTTPException(400, "Invalid resolution link")
-    _, issue = registry.get("jira").issue(data["issue"])
-    template = (f"Ticket: {issue['key']}\nFailed Step: {issue['step']}\n"
-                f"Error Description: {issue['error']}\nCause: \n=== FIX ===\n1. \n"
-                "System modified: \nCustomer action: \nVerification: ")
-    return HTMLResponse("<!doctype html><title>Resolution format</title>"
-                        f"<main><h1>Resolution format for {html.escape(issue['key'])}</h1>"
-                        f"<pre>{html.escape(template)}</pre></main>",
+    try:
+        _, issue = registry.get("jira").issue(data["issue"])
+    except RequestException as exc:
+        raise HTTPException(502, "Jira could not be reached. Reload this page in a minute.") from exc
+    # Pre-fill from the fix that is on the ticket now, so the two can't disagree.
+    publication = storage.publication(issue["key"])
+    investigation = storage.investigation(publication["investigation_id"]) if publication else None
+    template, prefilled = resolution_page.build_template(
+        issue["query_text"], (investigation or {}).get("comment_body") or "")
+    matched = data["candidate"] if ISSUE_KEY.fullmatch(data["candidate"]) else ""  # not an SOP passage id
+    return HTMLResponse(resolution_page.render(issue["key"], template, prefilled, matched),
                         headers={"Cache-Control": "no-store"})
 
 

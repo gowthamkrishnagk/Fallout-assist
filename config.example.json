@@ -28,7 +28,7 @@
     "jira_suggest_dry_run": true,
     "jira_suggest_seconds": 30,
     "jira_suggest_jql": "project = SAC AND \"Reporting Area[Dropdown]\" = \"Order Fallout\" AND (status in (\"Waiting for support\", \"in progress\") OR created >= -120m)",
-    "public_base_url": "http://10.169.101.69:8010",
+    "public_base_url": "http://192.0.2.10:8010",
     "suggestions_enabled": true,
     "suggestions_path": "trackers/suggestions.json",
     "jira_feedback_field": "",

@@ -58,12 +58,12 @@ class WorkaroundIssueSearchTests(unittest.TestCase):
              patch("falloutassist_next.rovo.semantic_issue_keys") as rovo_search:
             result = plugins.JiraPlugin().search_history(
                 "Step: Cancel add-on\nError: invalid plan", 5, 0.4,
-                exclude_keys={"SAC-260434"}, local_only=True)
+                exclude_keys={"SAC-900105"}, local_only=True)
 
         self.assertEqual(result["backend"], "local")
         self.assertEqual(result["candidates"], [])
         local_search.assert_called_once_with(
-            "Step: Cancel add-on\nError: invalid plan", 5, 0.4, {"SAC-260434"})
+            "Step: Cancel add-on\nError: invalid plan", 5, 0.4, {"SAC-900105"})
         rovo_search.assert_not_called()
 
     def test_issue_key_can_be_combined_with_text_filters(self):

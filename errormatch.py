@@ -29,7 +29,7 @@ _TOKEN   = re.compile(r'[a-z0-9]+')
 #     now strips these too (they were splitting one failure into N singletons), but the
 #     pattern is KEPT here as well: the live index still holds values embedded before that
 #     change, and the lexical matcher reads those stored values directly.
-#   - Salesforce record IDs that start with a LETTER ("a5oPl00000H3QAqIAN") — clean_text
+#   - Salesforce record IDs that start with a LETTER ("a5oXx00000DEMO3AAA") — clean_text
 #     only strips digit-leading ones. 15- or 18-char alphanumeric containing a digit.
 _DATETIME = re.compile(
     r'\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\b',

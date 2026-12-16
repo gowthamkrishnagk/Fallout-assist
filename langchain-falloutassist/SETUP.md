@@ -40,7 +40,7 @@ See [SOP memory guidance](SOP.md#8-memory-oom-and-latency-procedure).
 ## 1. Clone
 
 ```sh
-git clone https://gowthamkrishna1@bitbucket.org/superagent_lcpr/langchain-falloutassist.git
+git clone <repository URL>
 cd langchain-falloutassist
 ```
 

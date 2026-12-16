@@ -325,7 +325,7 @@ class DegradedAndConditionalResultTests(unittest.TestCase):
         self.jira.search_local_history.return_value["candidates"] = [
             test_routing.source("SAC-900001", comment=WEARABLE, evidence_class="conditional_action",
                                 evidence_conditions=["Confirm the order is incorrect before considering cancellation"],
-                                destructive_action=True, resolution_comment_id="5770924")]
+                                destructive_action=True, resolution_comment_id="1000002")]
         self.draft.side_effect = lambda state: {"draft": test_routing.proposal("SAC-900001", solution, solution)}
         result = self.run_case()
         assessment = result["assessment"]
@@ -333,7 +333,7 @@ class DegradedAndConditionalResultTests(unittest.TestCase):
         self.assertEqual(assessment["headline"], "Strong historical match — confirm the order is incorrect "
                                                  "before considering cancellation.")
         self.assertTrue(result["review_required"])
-        self.assertEqual(assessment["sources"][0]["resolution_comment_id"], "5770924")
+        self.assertEqual(assessment["sources"][0]["resolution_comment_id"], "1000002")
         self.assertIn("not a probability", assessment["similarity_note"])
         self.assertIn("Strong historical match", result["comment_body"])
         self.assertNotIn("High confidence", result["comment_body"])

@@ -35,8 +35,8 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _SF_URL = re.compile(r"https?://[\w.-]*(?:force|salesforce)\.com/\S*", re.I)
 _SF_ID = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*\d[A-Za-z0-9]*\d)"
                     r"(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?(?![A-Za-z0-9])")
-# (?<![A-Z]-) keeps Jira keys such as SAC-234948 intact; any other hyphenated number
-# (account "123456-20003557") is still scrubbed.
+# (?<![A-Z]-) keeps Jira keys such as SAC-900101 intact; any other hyphenated number
+# (account "123456-20000001") is still scrubbed.
 _LONG_NUM = re.compile(r"(?<![A-Z]-)(?<!\d)\d{6,}(?![0-9])")
 # The team's 8-field table pasted as text: "|Cause|...| |Solution applied|...|".
 _TABLE_TEXT = re.compile(r"\|\s*(?:Cause|Solution applied|System modified|MSISDN|BAN)\s*\|", re.I)

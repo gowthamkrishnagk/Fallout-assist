@@ -36,6 +36,7 @@ def main() -> None:
     from falloutassist_next import progressive_reviews
     progressive_reviews.dispatch()
     next_ingest = next_scan = 0.0
+    next_writer = time.monotonic()
     previous_intervals = None
     while True:
         progressive_reviews.dispatch()
@@ -66,6 +67,18 @@ def main() -> None:
             except Exception as exc:
                 print(f"Scan failed: {type(exc).__name__}: {exc}", flush=True)
             next_scan = time.monotonic() + settings["scan_interval_seconds"]
+        writer_minutes = settings.get("knowledge_writer_interval_minutes", 0)
+        if (settings.get("knowledge_writer_mode", "off") != "off" and writer_minutes
+                and time.monotonic() >= next_writer):
+            # Jira -> 8010-shape ticket index -> Synapt outbox; see knowledge_writer.py.
+            from falloutassist_next import knowledge_writer
+            try:
+                report = knowledge_writer.run_once()
+                print({name: report.get(name) for name in ("mode", "queued", "queued_versions", "sent",
+                                                            "indexed", "send_errors")}, flush=True)
+            except Exception as exc:
+                print(f"Knowledge writer failed: {type(exc).__name__}: {exc}", flush=True)
+            next_writer = time.monotonic() + writer_minutes * 60
         if args.once:
             return
         time.sleep(5)

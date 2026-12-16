@@ -27,9 +27,9 @@ def issue(key, bot_format="- *{}*: {}"):
         "assignee": {"accountId": "engineer"}, "labels": ["STEP_item-1"],
         fallout_context.FIELDS["step"]: STEP, fallout_context.FIELDS["error"]: OLD_ERROR,
         "comment": {"total": 2, "comments": [
-            {"id": "5770923", "author": {"accountId": "bot", "displayName": "SAC BOT"},
+            {"id": "1000001", "author": {"accountId": "bot", "displayName": "SAC BOT"},
              "created": "2026-10-27T20:59:18.334-0400", "body": bot},
-            {"id": "5770924", "author": {"accountId": "engineer"}, "created": "2026-10-27T20:59:30.000-0400",
+            {"id": "1000002", "author": {"accountId": "engineer"}, "created": "2026-10-27T20:59:30.000-0400",
              "body": BODY}]}}}
 
 

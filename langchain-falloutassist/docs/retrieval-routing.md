@@ -94,8 +94,8 @@ coverage; an empty visible result is not proof of a global absence.
 
 JQL phrase syntax follows [Atlassian's operator documentation](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/).
 A read-only query on 30 October 2026 found
-[SAC-900003](https://lla.atlassian.net/browse/SAC-900003), then Escalated, sharing
-the MSISDN with [SAC-900002](https://lla.atlassian.net/browse/SAC-900002). Customer
+[SAC-900003](https://example.atlassian.net/browse/SAC-900003), then Escalated, sharing
+the MSISDN with [SAC-900002](https://example.atlassian.net/browse/SAC-900002). Customer
 reference values are omitted here. This checked site query behavior and visible
 records; the new application path still requires an approved deployment.
 

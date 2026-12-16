@@ -178,7 +178,7 @@ def find_workarounds(query: str, cfg: dict, exclude_keys=frozenset(),
             # referenced ticket's body, so the stored table rows would be the wrong ones.
             meta_fits = True
 
-            # A pointer comment ("duplicate, refer to SAC-231619") is not a fix.
+            # A pointer comment ("duplicate, refer to SAC-900102") is not a fix.
             # Resolve it to the referenced ticket's real resolution — from the index
             # first, else a live Jira fetch. Drop the candidate if neither yields a
             # usable fix (referenced ticket missing / still open / also a pointer).

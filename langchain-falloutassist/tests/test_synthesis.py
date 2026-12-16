@@ -24,12 +24,12 @@ def version():
     return {"id": "version-one", "body": FIX, "order_reason": "Change Plan",
             "failed_step": "Cancel Installments in Aria (postpaid Change Plan)",
             "error_description": "14047 | Invalid client plan instance identifier",
-            "source_keys_json": '["SAC-249749"]', "releases_json": "[]",
-            "source_comments": [{"source_key": "SAC-249749", "body": COMMENT,
-                                 "url": "https://lla.atlassian.net/browse/SAC-249749"}]}
+            "source_keys_json": '["SAC-900109"]', "releases_json": "[]",
+            "source_comments": [{"source_key": "SAC-900109", "body": COMMENT,
+                                 "url": "https://example.atlassian.net/browse/SAC-900109"}]}
 
 
-def draft(excerpt=FIX, source_key="SAC-249749"):
+def draft(excerpt=FIX, source_key="SAC-900109"):
     return synthesis.ProcedureSynthesis(
         actionable=True, summary="Correct the addon OLI ID, then retry the documented Aria step.",
         steps=[synthesis.SynthesisStep(text="Update the addon OLI ID in Salesforce.",
@@ -114,7 +114,7 @@ class GroundingTests(unittest.TestCase):
             result, _ = synthesis.synthesize(version(), {"temperature": 0.1})
         payload = model.call_args_list[0].args[2]
         self.assertTrue(payload["context"]["error_description"].startswith("14047"))
-        self.assertIn("verify successful completion", payload["resolutions"]["SAC-249749"])
+        self.assertIn("verify successful completion", payload["resolutions"]["SAC-900109"])
         self.assertEqual(result["status"], "ready")
 
     def test_step_name_difference_is_flagged_even_if_writer_omits_it(self):
@@ -183,7 +183,7 @@ class PersistenceTests(unittest.TestCase):
             model.assert_not_called()
 
     def test_original_comment_endpoint_does_not_wait_for_ai(self):
-        item = {"source_key": "SAC-249749", "source_type": "ticket", "issue_updated": "2026-08-19",
+        item = {"source_key": "SAC-900109", "source_type": "ticket", "issue_updated": "2026-08-19",
                 "summary": "Change plan", "step": version()["failed_step"],
                 "error": version()["error_description"], "body": COMMENT, "url": "https://example.invalid",
                 "content_hash": "sample", "order_reason": "Change Plan", "workaround_text": FIX}
@@ -222,7 +222,7 @@ class PersistenceTests(unittest.TestCase):
             model.assert_not_called()
 
     def test_version_lookup_reads_full_original_comment(self):
-        item = {"source_key": "SAC-249749", "source_type": "ticket", "issue_updated": "2026-08-19",
+        item = {"source_key": "SAC-900109", "source_type": "ticket", "issue_updated": "2026-08-19",
                 "summary": "Change plan", "step": version()["failed_step"],
                 "error": version()["error_description"], "body": COMMENT, "url": "https://example.invalid",
                 "content_hash": "sample", "order_reason": "Change Plan", "workaround_text": FIX}

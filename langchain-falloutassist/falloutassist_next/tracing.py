@@ -5,14 +5,20 @@ from __future__ import annotations
 from .config import config_value
 
 
-def callback_handler():
+def client():
+    """A Langfuse client from the saved connection settings."""
     from langfuse import Langfuse
-    from langfuse.langchain import CallbackHandler
 
     public = config_value("LANGFUSE_PUBLIC_KEY")
     secret = config_value("LANGFUSE_SECRET_KEY")
     if not public or not secret:
         raise RuntimeError("Langfuse keys are incomplete")
-    Langfuse(public_key=public, secret_key=secret,
-             base_url=config_value("LANGFUSE_BASE_URL") or None)
-    return CallbackHandler(public_key=public)
+    return Langfuse(public_key=public, secret_key=secret,
+                    base_url=config_value("LANGFUSE_BASE_URL") or None)
+
+
+def callback_handler():
+    from langfuse.langchain import CallbackHandler
+
+    client()
+    return CallbackHandler(public_key=config_value("LANGFUSE_PUBLIC_KEY"))

@@ -9,11 +9,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from langchain_core.documents import Document
 
 from falloutassist_next import history, leases, plugins, storage
+from falloutassist_next.config import DEFAULTS
 
 try:  # discovered with -s tests, or run as tests.<module>
     import test_targeted_refresh as fixtures
@@ -123,6 +124,28 @@ class Isolated(unittest.TestCase):
         hits = self.store.similarity_search_with_score("q", k=10_000, filter={"source_key": key})
         return [doc.page_content for doc, _ in self.index.active_hits(hits)] if hasattr(self.index, "active_hits") \
             else [doc.page_content for doc, _ in hits]
+
+
+class ReopenIndexTests(unittest.TestCase):
+    """The history refresh runs in its own process and writes to the index others have open."""
+
+    def test_search_reopens_the_index_after_another_process_changed_it(self):
+        from chromadb.errors import InternalError
+        broken, fresh, reopened = Mock(), Mock(), []
+        broken.similarity_search_with_score.side_effect = InternalError("Error finding id")
+        fresh.similarity_search_with_score.return_value = []
+        with patch.object(history, "_store", side_effect=lambda: fresh if reopened else broken), \
+                patch.object(history, "_reopen_store", side_effect=lambda: reopened.append(1)), \
+                patch.object(history, "_embedding_window", return_value=Window()), \
+                patch.object(storage, "usable_document_count", return_value=1), \
+                patch.object(storage, "settings", return_value=dict(DEFAULTS)), \
+                patch.object(storage, "get_state", return_value=history.EMBEDDING_INDEX_VERSION), \
+                patch.object(storage, "active_generations", return_value={}), \
+                patch.object(storage, "graph_neighbors", return_value=[]), \
+                patch.object(storage, "lexical_keys", return_value=[]):
+            history.HistoryIndex().search("Failed Step: Activate\nError: E1", 5, 0.0, set())
+        self.assertEqual(reopened, [1])
+        self.assertTrue(fresh.similarity_search_with_score.called)
 
 
 class RealChromaTests(unittest.TestCase):

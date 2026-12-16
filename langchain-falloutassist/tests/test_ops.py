@@ -55,6 +55,33 @@ class OpsEndpointTests(unittest.TestCase):
         self.client = TestClient(web.app)
         self.addCleanup(self.client.close)
         sign_in(self.client)
+        ops._kept.clear()
+        self.addCleanup(ops._kept.clear)
+
+    def test_long_windows_count_every_run_and_answer_from_memory(self):
+        with storage.connect() as db:
+            db.executemany("INSERT INTO investigations (id,issue_key,issue_updated,tier,status,reason_json,source_keys_json,"
+                           "query_step,query_error,settings_json,comment_body,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                           [(f"run-{n}", "SAC-1", "", "low", "preview", "[]", "[]", "", "", "{}", "",
+                             (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()) for n in range(2300)])
+        url = "/api/ops/overview?hours=720"
+        self.assertEqual(self.client.get(url).json()["investigations"]["total"], 2300)
+        _investigation("SAC-2")
+        storage.update_settings({"publish_enabled": True, "dry_run": False}, "tester")
+        with patch.object(ops, "overview", side_effect=AssertionError("must not be computed in the request")):
+            kept = self.client.get(url).json()
+        self.assertEqual((kept["investigations"]["total"], kept["publishing"]["mode"]), (2300, "live"))
+        self.assertEqual(self.client.get("/api/ops/overview?hours=24").json()["investigations"]["total"], 1)
+        ops._renew(720)
+        self.assertEqual(self.client.get(url).json()["investigations"]["total"], 2301)
+
+    def test_overview_never_sorts_the_whole_activity_log(self):
+        with storage.connect() as db:
+            plans = [row["detail"] for query, actions in (
+                ("SELECT * FROM audit_events WHERE created_at>=? AND action IN (?) ORDER BY created_at DESC LIMIT 9", 1),
+                ("SELECT action,COUNT(*) FROM audit_events WHERE action IN (?,?) AND created_at>=? GROUP BY action", 2))
+                for row in db.execute("EXPLAIN QUERY PLAN " + query, ("x",) * (actions + 1))]
+        self.assertTrue(all("idx_audit_action_created" in plan for plan in plans), plans)
 
     def test_overview_counts_tiers_review_and_source_health(self):
         _investigation("SAC-10", "high", [_stage("local_search", "success", 120, candidate_count=4),
@@ -124,6 +151,9 @@ class OpsEndpointTests(unittest.TestCase):
         self.assertFalse(data["synapt"]["sync"]["available"])
         self.assertEqual(data["alerts"], [])
         self.assertEqual(self.client.get("/api/ops/overview?hours=0").status_code, 400)
+        self.assertEqual(self.client.get("/api/ops/overview?hours=2161").status_code, 400)
+        quarter = self.client.get("/api/ops/overview?hours=2160")
+        self.assertEqual((quarter.status_code, len(quarter.json()["timeline"])), (200, 91))
 
     def test_investigation_list_filters_and_route_summary(self):
         _investigation("SAC-1", "high", [_stage("local_search", "success", 50)])

@@ -100,7 +100,7 @@ def chunk(step, code, error, key, steps, order_type="Sales"):
         f"### Failure signature\n\nFailed Step: {step}\nError: {error}\n{code_line}"
         f"Order Type: {order_type}\nOrder Reason: Existing\n\n### Cause\n\nsome cause\n\n"
         f"### Workaround steps\n\n" + "\n".join(steps) + "\n\n### Source\n\n"
-        f"Jira ticket: {key} (https://lla.atlassian.net/browse/{key})\nStatus: Closed\n\nJira")}
+        f"Jira ticket: {key} (https://example.atlassian.net/browse/{key})\nStatus: Closed\n\nJira")}
 
 
 class FakeChunks:
@@ -113,10 +113,10 @@ class FakeChunks:
 
 
 DEVICE = chunk("Create Subscription (Matrixx) Prepaid", "11",
-               "Device not found (ExternalId=No SIM Card found in Matrixx for )", "SAC-240870",
+               "Device not found (ExternalId=No SIM Card found in Matrixx for )", "SAC-900107",
                ["Complete the step despite the Device not found error in Matrixx."])
 CREDIT = chunk("Send Advance Service Credit (Aria)", "14047",
-               "Invalid client plan instance identifier", "SAC-236249",
+               "Invalid client plan instance identifier", "SAC-900106",
                ["Retry the failed step", "Create commercial aria step was skipped"])
 
 
@@ -125,24 +125,24 @@ class VerifiedWorkaroundTests(unittest.TestCase):
         src = synapt.parse_chunk(CREDIT["text"])
         self.assertEqual(src["step"], "Send Advance Service Credit (Aria)")
         self.assertEqual(src["error"], "14047 | Invalid client plan instance identifier")
-        self.assertEqual(src["key"], "SAC-236249")
+        self.assertEqual(src["key"], "SAC-900106")
         self.assertEqual(src["steps"], ["Retry the failed step", "Create commercial aria step was skipped"])
 
     def test_parse_chunk_without_hash_headings(self):
-        # Live shape seen for SAC-234948: bare heading lines, no blank lines.
+        # Live shape seen for SAC-900101: bare heading lines, no blank lines.
         text = ("Order fallout workaround: Cancel Addon WITH PRORATION in Aria\nFailure signature\n"
                 "Failed Step: Cancel Addon WITH PRORATION in Aria\n"
                 "Error: ReliesOn item should be disconnected\nOrder Type: Change\n"
                 "Cause\nhe add-on couldn't be cancelled\nWorkaround steps\n"
                 "Open the ReliesOn item referenced in the error.\n"
                 "Change its Action field to Disconnect.\nRetry the failed orchestration step.\n"
-                "Source\nJira ticket: SAC-234948 (https://lla.atlassian.net/browse/SAC-234948)\n")
+                "Source\nJira ticket: SAC-900101 (https://example.atlassian.net/browse/SAC-900101)\n")
         src = synapt.parse_chunk(text)
         self.assertEqual(src["steps"], ["Open the ReliesOn item referenced in the error.",
                                         "Change its Action field to Disconnect.",
                                         "Retry the failed orchestration step."])
         self.assertEqual(src["cause"], "he add-on couldn't be cancelled")
-        self.assertEqual(src["key"], "SAC-234948")
+        self.assertEqual(src["key"], "SAC-900101")
 
     def test_same_failure_is_kept(self):
         fake = FakeChunks([CREDIT, DEVICE])
@@ -151,12 +151,12 @@ class VerifiedWorkaroundTests(unittest.TestCase):
             "Error: 14047 | Invalid client plan instance identifier\nOrder Type: Sales\n"
             "Order Reason: Existing", client=fake)
         self.assertEqual(out["status"], "match")
-        self.assertEqual([m["key"] for m in out["matches"]], ["SAC-236249"])
+        self.assertEqual([m["key"] for m in out["matches"]], ["SAC-900106"])
         self.assertEqual(out["rejected"][0]["reason"], "different failed step")
         self.assertIn("Failed Step: Send Advance Service Credit (Aria)", fake.probes[0])
 
     def test_unseen_error_on_same_step_is_no_match(self):
-        # The live pilot case: Synapt answered this with SAC-240870's fix at 0.84.
+        # The live pilot case: Synapt answered this with SAC-900107's fix at 0.84.
         out = synapt.verified_workarounds(
             "Failed Step: Create Subscription (Matrixx) Prepaid\n"
             "Error: 77 | Wallet balance threshold profile not provisioned", client=FakeChunks([DEVICE]))

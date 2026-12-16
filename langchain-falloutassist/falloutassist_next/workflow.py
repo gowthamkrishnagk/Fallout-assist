@@ -399,7 +399,9 @@ def _synapt_merge(state: InvestigationState) -> dict:
 def _after_synapt(state: InvestigationState) -> str:
     found = state.get("synapt_history") or {}
     if (state.get("synapt_mode") == "only" and not state.get("rule")
-            and (found.get("status") != "success" or not state.get("pool_candidates"))):
+            and (found.get("status") != "success" or not found.get("candidates"))):
+        # No past ticket from Synapt. An SOP may already be in the pool, but that is no
+        # reason to leave the past tickets unsearched.
         return "local"
     return "ready"
 
@@ -941,7 +943,7 @@ def _result_assessment(state: InvestigationState, tier: str, reasons: list[str],
     if cited_rows and all(row.get("failure_relation") == "related" for row in cited_rows):
         risks = [{"kind": "related_context", "text": "Every cited source failed in a related context."}, *(risks or [])]
     if state.get("issue_load_status") not in (None, "success") or (
-            search.get("local") not in (None, "success") and not candidates):
+            search.get("local") not in (None, "success", "skipped") and not candidates):
         outcome = "dependency_unavailable"
     elif not candidates:
         outcome = "no_matches"
@@ -1251,7 +1253,7 @@ def _related_lines(related: dict) -> list[str]:
 
 def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool, style: dict,
                         final_draft: dict, source_link: str, version_line: str, old_match: str) -> list[str]:
-    """Suggested workaround, related work, conditions, procedure, warnings and evidence."""
+    """Below the fix: what failed, conditions, where each step comes from, related work, warnings."""
     lines = []
     facts = {fact["name"]: fact["value"] for fact in found.get("known_facts") or []}
     if facts.get("step") or facts.get("error"):
@@ -1260,7 +1262,6 @@ def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool,
     explanation = _fix_explanation(state, final_draft) if shows_fix else []
     if explanation:
         lines += ["*Why this evidence appears relevant:*", *[f"* {_wiki(bullet)}" for bullet in explanation]]
-    lines += _related_lines(state.get("related_tickets") or {})
     labels = dict(procedure.FACT_FIELDS)
     before = [_wiki(item) + "." for item in found.get("prerequisites") or []]
     before += [f"Confirm the {labels.get(name, name.replace('_', ' ')).lower()}; the ticket does not state it."
@@ -1273,8 +1274,8 @@ def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool,
     if before:
         lines += ["", _panel("🧭 Before you act", TIER_STYLES["medium"]), *[f"* {item}" for item in before], "{panel}"]
     if shows_fix:
-        lines += ["", _panel("✅ Suggested procedure", style)]
         options = found.get("procedure_options") or []
+        lines += ["", _panel("🧩 Every documented option" if len(options) > 1 else "🧩 Where each step comes from", style)]
         for option in options:
             if len(options) > 1:
                 header = f"*Option {option['id']}" + (f" — {_wiki(option['label'])}" if option.get("label") else "") + "*"
@@ -1306,8 +1307,6 @@ def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool,
                          + _wiki(row["excerpt"][:300]) + relation)
         lines.append("{panel}")
     warnings = list(found.get("warnings") or []) if shows_fix else []
-    if shows_fix or found.get("historical_evidence"):
-        warnings.insert(0, "Human review required before acting on this ticket.")
     if old_match and shows_fix:
         warnings.append("{color:#DE350B}" + _wiki(old_match.replace("⚠️ ", "")) + "{color}")
     timed_out = {event.get("stage") for event in state.get("retrieval_route", []) if event.get("status") == "timeout"}
@@ -1316,6 +1315,7 @@ def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool,
     if warnings:
         lines += ["", _panel("⚠️ Warnings / human review", TIER_STYLES["medium"]),
                   *[f"* {item if item.startswith('{color') else _wiki(item)}" for item in dict.fromkeys(warnings)], "{panel}"]
+    lines += _related_lines(state.get("related_tickets") or {})
     ticket_context = (state.get("issue") or {}).get("ticket_context") or {}
     values = ticket_context.get("values") or {}
     context_labels = (("account_type", "Customer segment"), ("billing_type", "Billing type"),
@@ -1325,6 +1325,54 @@ def _procedure_sections(state: InvestigationState, found: dict, shows_fix: bool,
     if known:
         lines += ["", "h4. 🧾 Ticket context", *known]
     return lines
+
+
+# FA-SUGGESTION is 8010's own marker. Its ingest keeps only the === FIX === part of any comment
+# without it, so ours would come back as if an engineer had written the fix.
+COMMENT_FOOTER = "_🤖 Auto-suggested by FalloutAssist · FA-SUGGESTION · FA-LANGCHAIN-8012_"
+MAX_COMMENT = 8000
+_VERIFY_FIRST = ("⚠️ *Verify before acting* — this is an auto-suggested fix from a past similar ticket. Confirm the "
+                 "exact scope (the specific MSISDN/order on THIS ticket) before applying any step, especially "
+                 "destructive ones like NW cleanup. Do not apply to other MSISDNs.")
+
+
+def _fix_steps(found: dict | None, draft: dict, rule: dict | None) -> list[str]:
+    """The numbered steps of the FIX block: one procedure, without citations."""
+    if found and found.get("procedure_options"):
+        steps = []
+        for step in found["procedure_options"][0]["steps"]:
+            text = step["instruction"]
+            if step.get("condition"):
+                text = f"Only if {_condition_text(step['condition'])}: {_lower_first(text)}"
+            steps.append(_wiki(text))
+        return steps
+    texts = [_scrub(step["text"])[:1500] for step in draft.get("steps") or []]
+    if rule:
+        return [part for text in texts for part in _step_lines(text)]
+    return [_wiki(instruction) for instruction in instruction_view(texts)[0]]
+
+
+def _recorded_cause(candidate: dict | None) -> str:
+    """The cause the matched ticket's engineer wrote, when it says something."""
+    from .quality import _resolution_field, resolution_is_placeholder
+    cause = " ".join(_scrub(_resolution_field((candidate or {}).get("comment") or "", "Cause", "Root Cause")[1]).split())
+    return cause[:200] if len(cause) >= 12 and not resolution_is_placeholder(cause) else ""
+
+
+def _matched_lines(state: InvestigationState, source_key: str, cited: list[str], shows_fix: bool) -> list[str]:
+    """Up to five tickets: the ones the fix came from first, then the closest others."""
+    by_key = {}
+    for candidate in state.get("candidates") or []:
+        by_key.setdefault(candidate.get("key") or candidate.get("filename") or "", candidate)
+    by_key.pop("", None)
+    lines = []
+    for key in [key for key in dict.fromkeys([source_key, *cited, *by_key]) if key in by_key][:5]:
+        candidate, score = by_key[key], by_key[key].get("composite_score")
+        valid = (isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(score) and 0 <= score <= 1)
+        lines.append("* " + _wiki_link(_source_label(candidate, _scrub(str(key))[:100]), candidate.get("url") or "")
+                     + (f" · {score:.0%}" if valid else "")
+                     + ("  ← *the fix above*" if shows_fix and key == source_key else ""))
+    return ["*Matched tickets*" if shows_fix else "*Closest past tickets*", *lines, ""] if lines else []
 
 
 def _comment(state: InvestigationState) -> dict:
@@ -1359,8 +1407,9 @@ def _comment(state: InvestigationState) -> dict:
     old_match = old_match_note(top)
     base = settings["public_base_url"].rstrip("/")
     format_token = _token(issue["key"], source_key, "format")
-    format_line = (f"[Copy resolution format|{base}/resolution/{format_token}]"
-                   if format_token else "Use the team's resolution format when closing this ticket.")
+    format_line = ("*Closing this ticket?*  " + (
+        f"[📋 Copy the resolution format|{base}/resolution/{format_token}]  — paste it as your resolution comment."
+        if format_token else "Use the team's resolution format."))
     decision = state.get("supervisor_result") or {}
     final_draft = decision.get("draft") or state.get("draft", {})
     final_tier = decision.get("confidence", state["tier"])
@@ -1374,7 +1423,8 @@ def _comment(state: InvestigationState) -> dict:
     if source_key and feedback_secret():
         up = _token(issue["key"], source_key, "up", version.get("id", ""))
         down = _token(issue["key"], source_key, "down", version.get("id", ""))
-        feedback_line = f"[👍 Helpful|{base}/feedback/{up}] · [👎 Needs improvement|{base}/feedback/{down}]"
+        feedback_line = (f"*Was this helpful?*  [👍 Yes, good fix|{base}/feedback/{up}]    |    "
+                         f"[👎 No, improve it|{base}/feedback/{down}]")
     style = TIER_STYLES.get(final_tier, TIER_STYLES["low"])
     has_steps = bool(final_draft and final_draft.get("steps"))
     if final_tier == "high" and has_steps:
@@ -1404,6 +1454,7 @@ def _comment(state: InvestigationState) -> dict:
         title = assessment["headline"]
         lead = "Matching history is listed below as past observations; it is not a validated procedure for this ticket."
         outcome = "validation_incomplete"  # Same presentation: a heading without a confidence claim.
+    lines = []
     if outcome == "conditional_suggestion" and shows_fix:
         # Say why review is needed: a recorded diagnosis, a related context, or a risky action.
         kinds = {risk.get("kind") for risk in assessment.get("action_risks") or []}
@@ -1412,34 +1463,54 @@ def _comment(state: InvestigationState) -> dict:
                "The cited past tickets failed in a related context; confirm this ticket matches before acting."
                if "related_context" in kinds else
                "The procedure includes an action that changes or skips work; confirm each condition before acting.")
-        lines = [f"h3. {TIER_STYLES['medium']['icon']} {_wiki(assessment['headline'])}",
-                 "{color:#DE350B}*Human review required. " + _wiki(why) + "*{color} " + _wiki(lead)]
-    elif outcome in {"validation_incomplete", "dependency_unavailable"} and not shows_fix:
-        lines = [f"h3. {style['icon']} {_wiki(title)}"]
+        caution = f"*Human review required.* {_wiki(assessment['headline'].rstrip('.'))}."
+        lines = ["*Why this needs review:* " + _wiki(why)]
+    elif shows_fix and (final_tier != "high" or state.get("review_required")):
+        caution = ""
+        lines = ["*Human review required before use.* " + _wiki(lead)]
     else:
-        lines = [f"h3. {style['icon']} {title} · {style['label']} confidence"]
-    conditional = outcome == "conditional_suggestion" and shows_fix
-    if not shows_fix:
-        lines.append("{color:#DE350B}*No fix is suggested. Human review required.*{color} " + _wiki(lead))
-    elif not conditional and (final_tier != "high" or state.get("review_required")):
-        lines.append("{color:#DE350B}*Manual review required before use.*{color} " + _wiki(lead))
-    elif not conditional:
-        lines.append(_wiki(lead))
-    source_link = _wiki_link(_source_label(None if rule else top, source_key), source_url)
+        caution = ""
+    score = (top or {}).get("composite_score")
+    matched = (f"{score:.0%} match · " if isinstance(score, (int, float)) and not isinstance(score, bool)
+               and math.isfinite(score) and 0 <= score <= 1 and not rule else "")
     found = state.get("procedure") if not rule else None
+    label = _source_label(None if rule else top, source_key)
+    if shows_fix:
+        # First the fix, exactly as 8010 lays it out, so an engineer can act without reading further.
+        # 8010 calls its match percentage "confidence". Here the two are separate: a 100% match on
+        # the error can still be a fix that needs checking.
+        options = (found or {}).get("procedure_options") or []
+        conditional = outcome == "conditional_suggestion"
+        cause = "" if rule or conditional else _recorded_cause(top)
+        # A fix that depends on a condition is never presented as high confidence.
+        confidence = "Medium" if conditional and final_tier == "high" else style["label"]
+        block = [f"*{'✅ Approved' if rule else '💡 Suggested'} workaround* — matched {_wiki(label)} · "
+                 f"{matched}{confidence} confidence", "", "=== FIX ===",
+                 *([f"Root Cause: {_wiki(cause)}"] if cause else []),
+                 *[f"{n}. {text}" for n, text in enumerate(_fix_steps(found, final_draft, rule), 1)], "=== END ===", ""]
+        if len(options) > 1:
+            when = options[0].get("applies_when")
+            block += ["_Past tickets used different fixes. The one above applies when "
+                      + (_wiki(_lower_first(when).rstrip(". ")) if when else "its conditions fit")
+                      + ". The other is under Evidence._", ""]
+        if caution:
+            block += ["{color:#DE350B}" + caution + "{color}", ""]
+        cited = [ref["source_id"] for option in options[:1] for step in option["steps"] for ref in step["source_refs"]]
+        block += [*([] if rule else _matched_lines(state, source_key, cited, True)), _VERIFY_FIRST]
+    else:
+        block = [f"*💡 Suggested workaround* — {_wiki(title)}", "",
+                 "{color:#DE350B}*No fix is suggested. Human review required.*{color} " + _wiki(lead), "",
+                 *_matched_lines(state, source_key, [], False)]
+        while block[-1] == "":
+            block.pop()
+    source_link = _wiki_link(label, source_url)
     if found:
         lines += _procedure_sections(state, found, shows_fix, style, final_draft, source_link, version_line, old_match)
     else:
         leads = []
         if shows_fix:
-            lines += ["", _panel("✅ Suggested fix", style)]
-            if rule:
-                for step in final_draft["steps"]:
-                    lines.extend("# " + part for part in _step_lines(_scrub(step["text"])[:1500]))
-            else:
-                instructions, outcomes, causes = instruction_view(
-                    [_scrub(step["text"])[:1500] for step in final_draft["steps"]])
-                lines.extend("# " + _wiki(instruction) for instruction in instructions)
+            if not rule:
+                _, outcomes, causes = instruction_view([_scrub(step["text"])[:1500] for step in final_draft["steps"]])
                 if outcomes:
                     lines += ["", "*Result recorded in the past ticket:* " + _wiki(" ".join(outcomes))]
                 if causes:
@@ -1447,7 +1518,7 @@ def _comment(state: InvestigationState) -> dict:
             explanation = [] if rule else _fix_explanation(state, final_draft)
             if explanation:
                 lines += ["", "*Why this fix was suggested:*", *[f"* {_wiki(bullet)}" for bullet in explanation]]
-            lines += ["", "*Source:* " + source_link + (" · " + _wiki(version_line) if version_line else ""), "{panel}"]
+            lines += ["", "*Source:* " + source_link + (" · " + _wiki(version_line) if version_line else "")]
         elif final_tier == "medium":
             lines += ["", _panel("🔍 Ticket to review", style), "*Review source:* " + source_link, "{panel}"]
         else:
@@ -1473,7 +1544,6 @@ def _comment(state: InvestigationState) -> dict:
         warnings = []
         if shows_fix:
             # Fix-specific checks only make sense when a fix is shown.
-            warnings.append("Human review required before using this suggestion.")
             warnings.append("Verify the order, customer, release, and prerequisites before applying this historical suggestion."
                             if final_tier == "medium" else
                             "Verify the exact order and customer before applying any step, especially a destructive action.")
@@ -1524,40 +1594,6 @@ def _comment(state: InvestigationState) -> dict:
                 lines.append("_This is a bounded lookup; additional related tickets may exist._")
         elif related.get("status") not in {None, "skipped"}:
             lines += ["", "*Related open tickets:* Lookup could not complete. Check Jira for related work before acting."]
-    if not rule:
-        seen = set()
-        rows = []
-        for candidate in state.get("candidates") or []:
-            key = candidate.get("key") or candidate.get("filename") or ""
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            score = candidate.get("composite_score")
-            valid_score = (isinstance(score, (int, float)) and not isinstance(score, bool)
-                           and math.isfinite(score) and 0 <= score <= 1)
-            match = f"{round(score, 4):.1%}" if valid_score else "not recorded"
-            notes = []
-            if key == source_key and shows_fix:
-                notes.append("source of the fix above")
-            if old_match_note(candidate):
-                notes.append("older than 90 days")
-            rows.append((_wiki_link(_source_label(candidate, _scrub(str(key))[:100]), candidate.get("url") or ""), match,
-                         "; ".join(notes) or " "))
-        if rows:
-            heading = "h4. 🔎 Top matching past tickets" if shows_fix else "h4. 🔎 Closest past tickets to check"
-            scores = {match for _, match, _ in rows}
-            if len(rows) > 1 and len(scores) == 1 and "not recorded" not in scores:
-                # Identical scores do not help the reader choose; state them once.
-                table = ["||Ticket||Note||", *[f"|{link}|{note}|" for link, _, note in rows],
-                         f"_All {len(rows)} tickets matched the failed step and error equally ({next(iter(scores))})._"]
-            else:
-                table = ["||Ticket||Match||Note||", *[f"|{link}|{match}|{note}|" for link, match, note in rows]]
-            explanation = ("_Match scores compare the failed step and error; they are not probabilities that a fix will work. "
-                           "These tickets were reviewed as candidates; their actions still require the confidence "
-                           "and applicability checks above._" if shows_fix else
-                           "_These are the closest past tickets by failed step and error. None gave a fix that fits "
-                           "this ticket; check them for clues._")
-            lines += ["", heading, *table, explanation]
     for name, finding in (state.get("specialist_findings") or {}).items():
         records = finding.get("findings") or []
         if not records:
@@ -1580,13 +1616,20 @@ def _comment(state: InvestigationState) -> dict:
     }.get(state.get("branch_agreement", ""))
     if agreement:
         lines += ["", f"_{agreement}_"]
-    lines += ["", "----", "📋 " + format_line]
-    if feedback_line:
-        lines.append("*Was this helpful?* " + feedback_line)
-    lines += ["_ℹ️ How this was calculated: " + calculation + "_",
-              "_Auto-commented by FalloutAssist LangChain (8012) · FA-LANGCHAIN-8012_"]
-    body = "\n".join(lines).strip()
-    return {"comment_body": body[:8000]}
+    head = [*block, "", "----", *([feedback_line] if feedback_line and shows_fix else []), format_line, "", COMMENT_FOOTER]
+    evidence = "\n".join(lines).strip()
+    if evidence:
+        evidence = ("\n\n----\nh4. 🔎 Evidence and checks\n" + evidence
+                    + "\n\n_ℹ️ How this was calculated: " + calculation + "_")
+    top_part = "\n".join(head).strip()
+    # The marker sits above the evidence, which is all that is ever cut: without it the next
+    # run would not recognise this comment and would post a second one.
+    room = MAX_COMMENT - len(top_part)
+    if len(evidence) > room:
+        evidence = evidence[:room].rsplit("\n", 1)[0]
+        if evidence.count("{panel:") > evidence.count("{panel}"):
+            evidence = evidence[:evidence.rindex("{panel:")].rstrip()
+    return {"comment_body": top_part + evidence}
 
 
 def _source_details(state: InvestigationState) -> list[dict]:
@@ -1684,6 +1727,9 @@ def _publish_impl(state: InvestigationState) -> dict:
         storage.release_lease(lease, holder)
 
 
+TECHNICAL_RETRIES = 3
+
+
 def _publish_locked(state: InvestigationState) -> dict:
     settings = state["settings"]
     if state.get("recheck_publish_settings"):
@@ -1706,7 +1752,7 @@ def _publish_locked(state: InvestigationState) -> dict:
                 + _panel("❌ Knowledge document not approved", TIER_STYLES["low"]) + "\n"
                 "A matched knowledge document is expired or not approved for use. "
                 "Review its current status and applicable evidence before taking action.\n{panel}")
-        body += "\n\n----\n_Auto-commented by FalloutAssist LangChain (8012) · FA-LANGCHAIN-8012_"
+        body += "\n\n----\n" + COMMENT_FOOTER
         publish_tier = "low"
         storage.update_investigation_review_comment(state["id"], body)
         storage.audit(state["actor"], "jira_document_lifecycle_review_notice",
@@ -1716,10 +1762,21 @@ def _publish_locked(state: InvestigationState) -> dict:
     prior = storage.publication(issue["key"])
     live_comment = _jira().existing_comment(issue["key"])
     technical = (state.get("assessment") or {}).get("outcome") in {"validation_incomplete", "dependency_unavailable"}
-    if (technical and not lifecycle_blocked and prior and live_comment
-            and prior.get("tier") in {"high", "medium"} and prior.get("issue_updated") == issue["updated"]):
-        # A timeout or outage is not evidence. It never replaces an earlier evidence-backed
-        # comment on an unchanged ticket; the next successful review can update it.
+    tries_key = f"technical_retries:{issue['key']}"
+    tries = int(storage.get_state(tries_key, "0") or 0)
+    if technical and not lifecycle_blocked and tries < TECHNICAL_RETRIES:
+        # A timeout or outage says nothing about the ticket. Leave Jira as it is and let the
+        # next scans review it again; only a failure that lasts is reported on the ticket.
+        storage.set_state(tries_key, str(tries + 1))
+        storage.audit(state["actor"], "jira_publish_deferred", issue["key"],
+                      {"investigation_id": state["id"], "attempt": tries + 1,
+                       "reason": (state.get("assessment") or {}).get("outcome")})
+        storage.update_investigation_status(state["id"], "deferred")
+        return {"status": "deferred", "comment_id": live_comment["id"] if live_comment else ""}
+    if tries:
+        storage.set_state(tries_key, "0")
+    if technical and not lifecycle_blocked and prior and live_comment and prior.get("tier") in {"high", "medium"}:
+        # It never replaces an earlier evidence-backed comment; the next successful review can.
         storage.audit(state["actor"], "jira_publish_kept_previous", issue["key"],
                       {"investigation_id": state["id"], "previous_tier": prior.get("tier"),
                        "reason": (state.get("assessment") or {}).get("outcome")})
