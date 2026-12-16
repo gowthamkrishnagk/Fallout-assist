@@ -395,6 +395,7 @@ def initialize() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action, id);
         CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at);
+        CREATE INDEX IF NOT EXISTS idx_audit_action_created ON audit_events(action, created_at);
         CREATE TABLE IF NOT EXISTS leases (
             name TEXT PRIMARY KEY,
             holder TEXT NOT NULL,
@@ -421,6 +422,12 @@ def initialize() -> None:
         """)
         from .fallout_analytics import initialize as initialize_reports
         initialize_reports(db)
+        from .knowledge_writer import initialize as initialize_outbox
+        from .ticket_index import initialize as initialize_ticket_index
+        initialize_outbox(db)
+        initialize_ticket_index(db)
+        from .ingest_trace import initialize as initialize_ingest_trace
+        initialize_ingest_trace(db)
         # Lease ownership details for status and recovery; the expiry still decides ownership.
         lease_columns = ("acquired_at", "renewed_at", "progress_at", "owner")
         if isinstance(db, PostgresConnection):
@@ -697,8 +704,17 @@ def update_connection_config(changes: dict, actor: str) -> dict:
             raise ValueError("Unsupported Terra reasoning effort")
         if key in {"JIRA_FEEDBACK_FIELD_ID", "JIRA_SUGGESTED_WORKAROUND_FIELD_ID"} and value and not re.fullmatch(r"customfield_\d+", value):
             raise ValueError(f"Invalid Jira field ID: {key}")
+        if key in {"SYNAPT_TICKET_PROVIDER_ID", "SYNAPT_SOP_PROVIDER_ID"} and value and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", value):
+            raise ValueError("A Synapt provider ID may contain only letters, digits and _ . : -")
         if key == "EMBEDDING_MODEL" and value != connection_snapshot()["values"][key] and usable_document_count():
             raise ValueError("Change the embedding model only before history ingestion; existing vectors need a rebuild")
+    if {"SYNAPT_TICKET_PROVIDER_ID", "SYNAPT_SOP_PROVIDER_ID"} & set(changes):
+        from .config import config_value
+        tickets, sops = ((changes[key].strip() if key in changes else config_value(key))
+                         for key in ("SYNAPT_TICKET_PROVIDER_ID", "SYNAPT_SOP_PROVIDER_ID"))
+        if sops and sops in {tickets, os.getenv("SYNAPT_PROVIDER_ID", "").strip()}:
+            raise ValueError("SOPs need their own Synapt provider: this ID already holds tickets")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         for key, value in changes.items():
@@ -929,11 +945,31 @@ def latest_audit_event(action: str) -> dict | None:
     return {**dict(row), "data": json.loads(row["data_json"])} if row else None
 
 
-def investigations_since(since: str, limit: int = 2000) -> list[dict]:
+def audit_counts_since(since: str, actions: tuple[str, ...]) -> dict[str, int]:
+    """How often each action happened, from the (action, created_at) index alone."""
+    marks = ",".join("?" for _ in actions)
     with connect() as db:
-        rows = db.execute("SELECT * FROM investigations WHERE created_at>=? "
-                          "ORDER BY created_at DESC LIMIT ?", (since, limit)).fetchall()
-    return [dict(row) for row in rows]
+        rows = db.execute(f"SELECT action,COUNT(*) AS n FROM audit_events WHERE action IN ({marks}) "
+                          "AND created_at>=? GROUP BY action", (*actions, since)).fetchall()
+    return {row["action"]: row["n"] for row in rows}
+
+
+def latest_audit_events(since: str, actions: tuple[str, ...], limit: int) -> list[dict]:
+    """The newest events among several actions. One short index read per action: a single
+    query over all of them sorts every match, which is a million rows for a long window."""
+    found = []
+    for action in dict.fromkeys(actions):
+        found += audit_since(since, (action,), limit)
+    return sorted(found, key=lambda event: (event["created_at"], event["id"]), reverse=True)[:limit]
+
+
+def investigations_since(since: str) -> Iterator[dict]:
+    """Every run since a time, newest first, one at a time: drafts and prompts are large."""
+    with connect() as db:
+        for row in db.execute("SELECT id,issue_key,created_at,tier,status,settings_json,source_keys_json,query_step,"
+                              "query_error,trace_id FROM investigations WHERE created_at>=? ORDER BY created_at DESC",
+                              (since,)):
+            yield dict(row)
 
 
 def feedback_since(since: str, limit: int = 5000) -> list[dict]:

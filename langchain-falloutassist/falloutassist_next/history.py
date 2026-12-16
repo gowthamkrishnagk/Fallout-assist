@@ -7,6 +7,7 @@ import uuid
 from time import monotonic, time
 from functools import lru_cache
 
+from chromadb.errors import InternalError
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -97,6 +98,14 @@ def _store_for_model(model_name: str) -> Chroma:
 
 def _store() -> Chroma:
     return _store_for_model(config_value("EMBEDDING_MODEL"))
+
+
+def _reopen_store() -> None:
+    """Forget the open index. Chroma keeps it in memory, so after another process (the history
+    refresh) has written to it, every search here fails with "Error finding id" until reopened."""
+    from chromadb.api.shared_system_client import SharedSystemClient
+    _store_for_model.cache_clear()
+    SharedSystemClient.clear_system_cache()
 
 
 def _embedding_window() -> EmbeddingWindow:
@@ -409,6 +418,16 @@ class HistoryIndex:
                 and doc.metadata.get("generation", storage.LEGACY_GENERATION)
                 == active.get(doc.metadata["source_key"], storage.LEGACY_GENERATION)]
 
+    def _vector_hits(self, query: str, step: str, error: str, top_k: int) -> list:
+        store, hits = _store(), []
+        if storage.get_state("embedding_index_version") == EMBEDDING_INDEX_VERSION:
+            for leg, value in (("step", step), ("error", error)):
+                if value:
+                    leg_query = _embedding_window().failure_text({leg: value})
+                    hits.extend(store.similarity_search_with_score(leg_query, k=250, filter={"vector_leg": leg}))
+        # Keep the old index usable until the versioned refresh ends.
+        return hits or store.similarity_search_with_score(query, k=min(500, max(250, top_k * 8)))
+
     def search(self, query_text: str, top_k: int, min_score: float,
                exclude_keys: set[str], *, keyword_only: bool = False) -> dict:
         started = monotonic()
@@ -428,17 +447,11 @@ class HistoryIndex:
                 query = _embedding_window().failure_text({
                     "error_code": extract_error_code(error), "error": error, "step": step,
                     "order_reason": order_reason, "summary": summary})
-                store = _store()
-                hits = []
-                if storage.get_state("embedding_index_version") == EMBEDDING_INDEX_VERSION:
-                    for leg, value in (("step", step), ("error", error)):
-                        if value:
-                            leg_query = _embedding_window().failure_text({leg: value})
-                            hits.extend(store.similarity_search_with_score(
-                                leg_query, k=250, filter={"vector_leg": leg}))
-                if not hits:
-                    # Keep the old index usable until the versioned refresh ends.
-                    hits = store.similarity_search_with_score(query, k=min(500, max(250, top_k * 8)))
+                try:
+                    hits = self._vector_hits(query, step, error, top_k)
+                except InternalError:
+                    _reopen_store()
+                    hits = self._vector_hits(query, step, error, top_k)
                 # Staged or replaced generations are never searchable.
                 hits = self.active_hits(hits)
                 for doc, distance in hits:

@@ -3,7 +3,12 @@
 Connection contract (from the Synapt team):
   SYNAPT_MCP_URL       https://beta.synapt.ai/api/mcp
   token endpoint       SYNAPT_MCP_URL + /generate_token  (client_id + client_secret)
-  SYNAPT_PROVIDER_ID   the context provider to scope every tool call to
+  SYNAPT_PROVIDER_ID   the original context provider (tickets, sent by the 8010 sync)
+
+Two more providers are set in the app under Connections: SYNAPT_TICKET_PROVIDER_ID for
+resolved tickets and SYNAPT_SOP_PROVIDER_ID for uploaded SOPs. While SYNAPT_PROVIDER_ID is
+also set, ticket searches read both ticket providers, so nothing is lost while the new one
+fills; remove it from .env to retire the original.
 
 Transport, as Synapt's own web console uses it: a stateless JSON-RPC 2.0 POST to
 SYNAPT_MCP_URL with ``Authorization: Bearer <token>``; the reply is either plain JSON
@@ -324,6 +329,24 @@ def parse_chunk(text: str) -> dict:
     }
 
 
+_NODE = re.compile(r"(processed by pg node)\s*:?\s*[\w-]+(?:\s+\d+)?", re.I)
+_PLACEHOLDER = re.compile(r"\binstanceid\b|[\[<](?:NUMBER|ID|EMAIL|PHONE|PERSON|SF_ID|IP)[\]>]")
+STORED_ERROR_CHARS = 200      # 8010 keeps this much of an error, and so do the documents
+
+
+def comparable(step: str, error: str) -> dict:
+    """A failure as the documents in Synapt state it.
+
+    They hold the step and error after 8010's cleaning: punctuation, long numbers, ids and
+    timestamps removed, and the error cut at 200 characters. A live ticket has the raw text,
+    so unless both sides are cleaned alike, about half of all tickets do not even match their
+    own document. This only decides which tickets are read again from Jira; the full errors
+    are compared after that."""
+    from .legacy8010.textclean import clean_error_text, clean_text
+    error = clean_error_text(_PLACEHOLDER.sub(" ", error or ""))[:STORED_ERROR_CHARS].strip()
+    return {"step": clean_text(step or ""), "error": _NODE.sub(r"\1", error)}
+
+
 def _mismatch_reason(step: str, error: str, source: dict, context: dict) -> str:
     from .history import extract_error_code
     from .quality import _failure_text
@@ -351,14 +374,20 @@ def verified_workarounds(query_text: str, client: "SynaptClient | None" = None,
     from .quality import same_failure
 
     step, error = parse_failure(query_text)
+    if client is None:
+        clients = ticket_clients()
+        if len(clients) > 1:
+            return _verified_in_all(clients, query_text, top_k, context)
+        client = clients[0] if clients else globals()["client"]()
     # The workflow passes its own _query_context (it knows more label spellings);
     # standalone callers get the plain labels.
     context = context if context is not None else {
         "order_type": field(query_text, "Order Type"),
         "order_reason": field(query_text, "Order Reason")}
-    c = client or globals()["client"]()
+    c = client
     probe = f"Failed Step: {step}\nError: {error}" if step and error else query_text
     hits = c.chunks(probe, top_k=top_k) or []
+    wanted = comparable(step, error)
     matches, rejected, seen = [], [], set()
     for rank, hit in enumerate(hits if isinstance(hits, list) else [], 1):
         source = parse_chunk(hit.get("text", ""))
@@ -368,10 +397,11 @@ def verified_workarounds(query_text: str, client: "SynaptClient | None" = None,
         seen.add(ident)
         # trident_get_chunks returns no score; its order is the ranking.
         source.update(synapt_rank=rank, chunk_id=hit.get("chunk_id"))
-        if step and error and same_failure(step, error, source, context):
+        theirs = {**source, **comparable(source["step"], source["error"])}
+        if step and error and same_failure(wanted["step"], wanted["error"], theirs, context):
             matches.append(source)
         else:
-            reason = (_mismatch_reason(step, error, source, context) if step and error
+            reason = (_mismatch_reason(wanted["step"], wanted["error"], theirs, context) if step and error
                       else "query has no Failed Step and Error to verify against")
             rejected.append({"key": source["key"], "step": source["step"],
                              "error": source["error"], "reason": reason})
@@ -382,22 +412,130 @@ def verified_workarounds(query_text: str, client: "SynaptClient | None" = None,
             "matches": matches, "rejected": rejected}
 
 
-_shared: SynaptClient | None = None
+def _verified_in_all(clients: list, query_text: str, top_k: int, context: dict | None) -> dict:
+    """The same verified search in several ticket providers at once, merged by ticket key.
+    One provider failing is tolerated; all failing raises the first error."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+        jobs = [pool.submit(verified_workarounds, query_text, c, top_k, context) for c in clients]
+    results, errors = [], []
+    for job in jobs:
+        try:
+            results.append(job.result())
+        except Exception as exc:
+            errors.append(exc)
+    if not results:
+        raise errors[0]
+    matches, rejected, seen = [], [], set()
+    for match in (m for r in results for m in r["matches"]):
+        ident = match["key"] or match.get("chunk_id")
+        if ident not in seen:
+            seen.add(ident)
+            matches.append(match)
+    for item in (i for r in results for i in r["rejected"]):
+        if item["key"] not in seen:
+            seen.add(item["key"])
+            rejected.append(item)
+    status = ("match" if matches else "unstructured_query"
+              if results[0]["status"] == "unstructured_query" else "no_match")
+    return {**results[0], "status": status, "matches": matches, "rejected": rejected}
+
+
+_shared: dict[str, SynaptClient] = {}
 _shared_lock = threading.Lock()
 
 
-def client() -> SynaptClient:
-    """Process-wide client so the token is reused across graph runs."""
-    global _shared
+def _saved(name: str) -> str:
+    """A provider id saved under Connections. Without a readable database (the CLI), the environment."""
+    try:
+        return _config.config_value(name)
+    except Exception:
+        return _env(name)
+
+
+def ticket_provider() -> str:
+    """Where the knowledge writer sends tickets. Empty = it sends none."""
+    return _saved("SYNAPT_TICKET_PROVIDER_ID")
+
+
+def sop_provider() -> str:
+    """Where uploaded SOPs are sent and searched. Empty = neither happens."""
+    return _saved("SYNAPT_SOP_PROVIDER_ID")
+
+
+def client(provider_id: str | None = None) -> SynaptClient:
+    """One process-wide client per provider: a Synapt task_id belongs to a single provider.
+    Without an id, the provider that ticket searches read first."""
+    provider = provider_id or ticket_provider() or _env("SYNAPT_PROVIDER_ID")
     with _shared_lock:
-        if _shared is None:
-            _shared = SynaptClient()
-        return _shared
+        if provider not in _shared:
+            _shared[provider] = SynaptClient(provider_id=provider)
+        return _shared[provider]
+
+
+def ticket_clients() -> list[SynaptClient]:
+    ids = dict.fromkeys(p for p in (ticket_provider(), _env("SYNAPT_PROVIDER_ID")) if p)
+    return [client(provider) for provider in ids]
+
+
+def has_credentials() -> bool:
+    return bool(_env("SYNAPT_CLIENT_ID") and _env("SYNAPT_CLIENT_SECRET"))
 
 
 def configured() -> bool:
-    return bool(_env("SYNAPT_CLIENT_ID") and _env("SYNAPT_CLIENT_SECRET")
-                and _env("SYNAPT_PROVIDER_ID"))
+    """Credentials and at least one ticket provider: what a ticket search needs."""
+    return has_credentials() and bool(_env("SYNAPT_PROVIDER_ID") or ticket_provider())
+
+
+def check_provider(provider_id: str) -> dict:
+    """Read-only test of a provider id, for Connections. Raises SynaptError when it cannot be used."""
+    if not has_credentials():
+        raise SynaptUnavailable("SYNAPT_CLIENT_ID and SYNAPT_CLIENT_SECRET are not set on the server.")
+    stats = SynaptClient(provider_id=provider_id, timeout=20).stats()
+    if not isinstance(stats, dict) or "doc_count" not in stats:
+        raise SynaptError("Synapt answered, but not with this provider's statistics.")
+    return {"documents": stats["doc_count"]}
+
+
+# ── uploaded SOPs ───────────────────────────────────────────────────────────
+_SOP_ID = re.compile(r"SOP ID:\s*([a-f0-9]{32})")
+
+
+def current_sops(failed_step: str = "", error: str = "", question: str = "", top_k: int = 3) -> list[dict]:
+    """SOPs found in the SOP provider that still exist in this application.
+
+    Synapt only finds them. The text comes from the application's own copy, as a ticket's
+    comes from Jira, so an SOP deleted here is never used although Synapt keeps it. Given a
+    failed step and error, only SOPs declared for that failure are returned."""
+    from . import storage
+    from .history import SOP_MIN_MATCH, _sop_match
+    from .okf import ineligibility
+
+    provider = sop_provider()
+    if not provider or not has_credentials():
+        return []
+    failure = bool(failed_step.strip() and error.strip())
+    probe = f"Failed Step: {failed_step}\nError: {error}" if failure else question or error or failed_step
+    hits = client(provider).chunks(probe, top_k=max(8, top_k * 3)) or []
+    ids = dict.fromkeys(m.group(1) for hit in hits if isinstance(hit, dict)
+                        for m in _SOP_ID.finditer(str(hit.get("text", ""))))
+    found = []
+    for document_id in ids:
+        with storage.connect() as db:
+            row = db.execute("SELECT title,text_content,context_json FROM uploaded_documents "
+                             "WHERE id=? AND status='ready'", (document_id,)).fetchone()
+        declared = json.loads(row["context_json"] or "{}") if row else {}
+        if not row or ineligibility(declared.get("okf")):
+            continue
+        score = _sop_match(failed_step, error, declared, {}) if failure else None
+        if score is not None and score < SOP_MIN_MATCH:
+            continue
+        found.append({"key": f"DOC:{document_id}:1", "title": row["title"],
+                      "failed_step": declared.get("step") or "", "error": declared.get("error") or "",
+                      "text": row["text_content"], "same_failure": failure, "score": score or 0.0})
+    found.sort(key=lambda sop: -sop["score"])
+    return found[:top_k]
 
 
 def _main(argv: list[str]) -> int:

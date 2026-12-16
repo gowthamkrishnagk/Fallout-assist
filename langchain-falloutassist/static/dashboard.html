@@ -180,6 +180,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-2);border
 .msg.user .who{background:#e9edf3;color:var(--ink-2)}.msg.assistant .who{background:var(--accent);color:#fff}
 .msg.user .body{background:var(--panel-2);border:1px solid var(--line-2);border-radius:10px;padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere;justify-self:start;max-width:100%}
 .msg .text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.answer{line-height:1.55;overflow-wrap:anywhere}.answer .fx-title{font-weight:700;font-size:14.5px;margin:0 0 2px}
+.answer .fx-row,.answer .fx-cause{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px;padding:2px 0}
+.answer .fx-label{color:var(--muted);font-weight:600;font-size:12.5px;padding-top:1px}
+.answer .fx-text{margin:2px 0}
+.answer .fixblock{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;background:var(--panel-2);padding:8px 12px;margin:10px 0}
+.answer .fx-head{display:flex;justify-content:space-between;align-items:center;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted)}
+.answer .fixblock ol{margin:6px 0;padding-left:22px}.answer .fixblock li{margin:3px 0}
+.answer .fx-tail{border-top:1px dashed var(--line);margin-top:6px;padding-top:6px}
+.answer .fx-none{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-left:3px solid var(--warn,#c77700);border-radius:8px;padding:8px 12px;margin:10px 0}
+.answer a.cite{font-weight:650;text-decoration:none;background:var(--accent-soft);border-radius:4px;padding:0 4px}
 .msg .text a.cite{font-weight:650;text-decoration:none;background:var(--accent-soft);border-radius:4px;padding:0 4px}
 .msg .text a.cite:hover{background:#d6e3fa}
 .tooltrace{border:1px solid var(--line);border-radius:9px;margin:0 0 10px;overflow:hidden;background:var(--panel-2)}
@@ -297,7 +307,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-2);border
       <div class="title"><h1 id="pageTitle">Overview</h1><p class="sub" id="pageSub"></p></div>
       <span id="modeChip" class="chip">Publishing: checking</span>
       <span id="workerChip" class="chip"><span class="dot"></span>Scan: checking</span>
-      <label class="chip">Window <select id="windowSelect" aria-label="Monitoring window"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
+      <label class="chip">Window <select id="windowSelect" aria-label="Monitoring window"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
       <span id="refreshed"></span>
       <button type="button" id="refreshButton" class="ghost" title="Refresh"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
     </header>
@@ -317,6 +327,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-2);border
           <div class="panel"><header><h3>Recent errors</h3><small>From the activity log</small></header><div id="ovFailures"></div></div>
         </div>
         <div class="panel"><header><h3>Model usage</h3><small>From each run's saved model calls</small></header><div id="ovModels"></div></div>
+        <div class="panel"><header><h3>Synapt documents</h3><small>Where each resolved ticket is on its way to Synapt</small></header>
+          <div id="synProviders"></div>
+          <form class="filters" id="synDocForm"><input id="synDocKey" placeholder="Ticket key" maxlength="45" style="width:130px" aria-label="Ticket key"><button type="submit" class="small">Find ticket</button>
+            <select id="synDocStatus" aria-label="Document status"><option value="">Latest, any status</option><option value="held">Held for review</option><option value="queued">Waiting</option><option value="failed">Will retry</option><option value="dead">Stopped after errors</option><option value="accepted">Accepted, not confirmed</option><option value="indexed">Saved in Synapt</option><option value="rejected">Rejected by Synapt</option><option value="declined">Declined by an admin</option><option value="expired">Expired</option></select></form>
+          <div id="synDocs"></div></div>
       </section>
 
       <section id="page-alerts" class="page hide">
@@ -552,6 +567,7 @@ function route(){
 async function loadPage(){
   const p=S.page;
   if(p==='overview'||p==='alerts')await loadOverview();
+  if(p==='overview')await loadSynDocs();
   if(p==='investigations'){await loadInvestigations();if(S.invSelected)await openInvestigation(S.invSelected)}
   if(p==='evals')await loadEvals();
   if(p==='chat')renderChat();
@@ -560,6 +576,42 @@ async function loadPage(){
   if(p==='connections')renderConnections();
   if(p==='users')await loadUsers();
   if(p==='activity')await loadAudit();
+}
+
+/* ---------- Synapt documents: where is it, ingest trace, review ---------- */
+const DOC_STATE={queued:['Waiting','info'],failed:['Will retry','warn'],dead:['Stopped','bad'],held:['Held for review','warn'],declined:['Declined','outline'],accepted:['Accepted, not confirmed','info'],indexed:['Saved in Synapt','ok'],imported:['Sent by the old sync','ok'],rejected:['Rejected by Synapt','bad'],expired:['Expired','outline'],superseded:['No longer used','outline']};
+const INGEST_STAGE={detect:'Read from Jira',build:'Build record',clean:'Clean',queue:'Outbox',review:'Admin review',trident_ingest:'Send (trident_ingest)',trident_ingest_status:'Confirm (trident_ingest_status)',expiry:'Expired in Synapt'};
+const docPill=s=>{const [label,cls]=DOC_STATE[s]||[s,'outline'];return `<span class="pill ${cls}">${esc(label)}</span>`};
+function ingestTrace(steps){
+  if(!steps.length)return '<div class="empty">No trace for this ticket. Tracing covers documents processed after it was added.</div>';
+  const cls={ok:'ok',held:'warn',waiting:'warn',skipped:'outline',error:'bad'};
+  const show=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT/.test(v)?when(v):v&&typeof v==='object'?esc(Object.entries(v).map(([k,n])=>`${k} ${n}`).join(', ')||'nothing'):esc(v);
+  return table(['When','Version','Step','Result',['Time','num'],'Detail'],steps.map(x=>`<tr><td class="nowrap">${when(x.created_at)}</td><td>${x.version?'v'+x.version:NA}</td><td><b>${esc(INGEST_STAGE[x.stage]||x.stage)}</b></td><td><span class="pill ${cls[x.status]||'outline'}">${esc(x.status)}</span></td><td class="num">${x.elapsed_ms>=1?ms(x.elapsed_ms):'&lt;1 ms'}</td><td class="small">${Object.entries(x.detail).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>`${esc(k.replace(/_/g,' '))}: ${show(v)}`).join('<br>')}</td></tr>`));
+}
+function reviewCard(d){
+  return `<div style="border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0" data-synreview="${esc(d.id)}" data-hash="${esc(d.content_hash)}"><div>${docName(d)} v${d.version} ${docPill(d.status)} <b>${esc(d.hold_reason)}</b></div><p class="hint">Synapt cannot delete documents, so remove any person's name before approving.</p>${d.content==null?'':`<textarea rows="12" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12.5px" aria-label="Document text for ${esc(d.doc_key)}">${esc(d.content)}</textarea><span class="actions" style="margin-top:8px"><button type="button" class="small" data-synact="approve">Approve for sending</button> <button type="button" class="ghost small" data-synact="decline">Do not send</button></span>`}</div>`;
+}
+function renderSynProviders(){
+  const p=S.ov?.synapt?.writer?.providers;if(!p){$('synProviders').innerHTML='';return}
+  const n=(s,...keys)=>keys.reduce((t,k)=>t+(s[k]||0),0);
+  $('synProviders').innerHTML=table(['Provider','Provider ID','Expiry',['Waiting','num'],['Held','num'],['In Synapt','num'],['Problems','num'],'Next to expire'],Object.entries(p).map(([name,x])=>`<tr><td><b>${name==='SOPs'?'SOPs':'Resolved tickets'}</b></td><td class="mono small">${x.provider_id?esc(x.provider_id):'<span class="pill warn">not set</span>'}</td><td>${name==='SOPs'?'Never':x.expires_after_days?`${x.expires_after_days} days after resolved`:'Off'}</td><td class="num">${n(x.states,'queued','failed')}</td><td class="num">${n(x.states,'held')}</td><td class="num">${n(x.states,'accepted','indexed','imported')}</td><td class="num">${n(x.states,'dead','rejected')}</td><td>${x.next_expiry?when(x.next_expiry):'<span class="muted">none</span>'}</td></tr>`));
+}
+const docName=d=>d.source_kind==='sop'?`SOP <span class="mono small">${esc(d.doc_key.split(':')[1].slice(0,8))}</span> part ${esc(d.doc_key.split(':')[2])}`:jira(d.doc_key);
+async function loadSynDocs(){
+  renderSynProviders();
+  const key=$('synDocKey').value.trim(),status=$('synDocStatus').value;
+  if(key){const r=await api(`/api/ops/synapt-documents?key=${encodeURIComponent(key)}`);
+    $('synDocs').innerHTML=`<p><b>${esc(r.key)}:</b> ${esc(r.answer)}</p>${ingestTrace(r.trace)}`;return}
+  const r=await api(`/api/ops/synapt-documents?limit=${status==='held'?50:15}&status=${encodeURIComponent(status)}`);
+  $('synDocs').innerHTML=status==='held'&&r.documents.length?r.documents.map(reviewCard).join(''):
+    table(['Ticket','Version','State','Updated in Jira','Note'],r.documents.map(d=>`<tr><td>${docName(d)}</td><td>v${d.version}</td><td>${docPill(d.status)}</td><td class="nowrap">${d.source_updated?when(d.source_updated):NA}</td><td class="small">${esc(d.status==='held'?d.hold_reason:d.last_error)}</td></tr>`),'No documents in this state.');
+}
+async function reviewSynDoc(button){
+  const card=button.closest('[data-synreview]'),action=button.dataset.synact,text=card.querySelector('textarea').value;
+  if(action==='approve'&&!confirm('Approve this text? Once sent, it cannot be removed from Synapt.'))return;
+  const r=await api(`/api/ops/synapt-documents/${encodeURIComponent(card.dataset.synreview)}/review`,'POST',{action,content_hash:card.dataset.hash,content:action==='approve'?text:null});
+  notice(`${r.doc_key}: ${action==='approve'?'approved and waiting to be sent':'will not be sent'}.`,true);card.remove();
+  if(!document.querySelector('[data-synreview]'))await loadSynDocs();
 }
 
 /* ---------- overview / monitoring ---------- */
@@ -749,6 +801,50 @@ function saveChat(){try{sessionStorage.setItem('fa_chat',JSON.stringify(S.chat.s
 function loadChat(){try{S.chat=JSON.parse(sessionStorage.getItem('fa_chat')||'[]')}catch{S.chat=[]}}
 function argSummary(a){return Object.entries(a||{}).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>`${k}=${typeof v==='string'?`"${v}"`:v}`).join(', ')}
 function linkCitations(text,known){return esc(text).replace(/\[((?:[A-Z][A-Z0-9_]{1,29}-[1-9][0-9]{0,9})|DOC:[a-f0-9]{32}:\d+)\]/g,(m,key)=>known.has(key)?jira(key,'','cite'):`<span class="cite" title="Not returned by any tool">${esc(key)}</span>`)}
+/* Answers in the 8010 resolution format: header, === FIX === block, labelled rows. */
+const FIX_LABELS=['Error','Failed Step','Root Cause','System modified','Customer action','Verify before acting','Sources','Search'];
+S.fixCopy=S.fixCopy||[];
+function answerLine(line,known){return linkCitations(line,known).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')}
+function labelled(line,known){
+  const m=line.match(/^\s*([A-Za-z][A-Za-z ]{1,30}):\s*(.*)$/);
+  if(!m||!FIX_LABELS.some(l=>l.toLowerCase()===m[1].trim().toLowerCase()))return null;
+  return `<div class="fx-row"><span class="fx-label">${esc(m[1].trim())}</span><span>${answerLine(m[2],known)}</span></div>`;
+}
+function answerBlock(text,known){
+  const lines=String(text||'').replace(/\r/g,'').split('\n');
+  if(!lines.some(l=>/^\s*===\s*(FIX|NO RELIABLE WORKAROUND)\s*===/i.test(l)))
+    return `<div class="text">${answerLine(String(text||''),known)}</div>`;
+  let out='',i=0,first=true;
+  while(i<lines.length){
+    const line=lines[i];
+    if(/^\s*===\s*FIX\s*===/i.test(line)){
+      const raw=[line];let cause='',steps=[],extra=[];i++;
+      while(i<lines.length&&!/^\s*===\s*END\s*===/i.test(lines[i])){
+        const l=lines[i];raw.push(l);
+        const c=l.match(/^\s*Root Cause:\s*(.*)$/i),st=l.match(/^\s*\d+[.)]\s+(.*)$/);
+        if(c)cause=c[1];else if(st)steps.push(st[1]);else if(l.trim())extra.push(l.trim());i++}
+      raw.push('=== END ===');i++;
+      // System modified / Customer action belong to the block, as in 8010's resolution comment.
+      while(i<lines.length&&/^\s*(System modified|Customer action):/i.test(lines[i])){raw.push(lines[i]);i++}
+      const tail=raw.filter(l=>/^\s*(System modified|Customer action):/i.test(l));
+      const id=S.fixCopy.push(raw.join('\n'))-1;
+      out+=`<div class="fixblock"><div class="fx-head"><span>=== FIX ===</span><button type="button" class="ghost small" data-copyfix="${id}">Copy</button></div>`+
+        (cause?`<div class="fx-cause"><span class="fx-label">Root Cause</span><span>${answerLine(cause,known)}</span></div>`:'')+
+        (steps.length?`<ol>${steps.map(x=>`<li>${answerLine(x,known)}</li>`).join('')}</ol>`:'')+
+        extra.map(x=>`<div>${answerLine(x,known)}</div>`).join('')+
+        `<div class="fx-head"><span>=== END ===</span></div>`+
+        (tail.length?`<div class="fx-tail">${tail.map(l=>labelled(l,known)).join('')}</div>`:'')+`</div>`;
+      first=false;continue}
+    if(/^\s*===\s*NO RELIABLE WORKAROUND\s*===/i.test(line)){out+=`<div class="fx-none">${icon('warning')}<b>No reliable workaround in the sources</b></div>`;i++;first=false;continue}
+    if(!line.trim()){i++;continue}
+    const row=labelled(line,known);
+    if(row)out+=row;
+    else if(first&&/\s[—-]\s/.test(line))out+=`<div class="fx-title">${answerLine(line,known)}</div>`;
+    else out+=`<div class="fx-text">${answerLine(line,known)}</div>`;
+    first=false;i++}
+  return `<div class="answer">${out}</div>`;
+}
+async function copyFix(id){const text=S.fixCopy[Number(id)]||'';try{await navigator.clipboard.writeText(text);notice('Workaround copied.',true)}catch{notice('Copy failed; select the text instead.')}}
 function renderToolTrace(calls){
   if(!calls?.length)return `<div class="tooltrace"><header>${icon('tool')}No tools were called for this answer.</header></div>`;
   const total=calls.reduce((t,c)=>t+(c.elapsed_ms||0),0),errors=calls.filter(c=>c.status==='error').length;
@@ -762,7 +858,7 @@ function renderChat(){
     if(m.role==='user')return `<div class="msg user"><span class="who" aria-label="You">${esc((S.user?.username||'You').slice(0,2).toUpperCase())}</span><div class="body">${esc(m.content)}</div></div>`;
     if(m.error)return `<div class="msg assistant"><span class="who" aria-hidden="true">FA</span><div><div class="alert critical" style="margin:0"><span class="sev">${icon('critical')}</span><b>The assistant could not answer</b><span class="detail">${esc(m.error)}</span></div></div></div>`;
     const known=new Set(m.citations||[]);
-    return `<div class="msg assistant"><span class="who" aria-hidden="true">FA</span><div>${renderToolTrace(m.tool_calls)}<div class="text">${linkCitations(m.content,new Set([...known]))}</div>${m.citations?.length?`<div class="citations"><span class="small muted">Sources</span>${m.citations.map(k=>jira(k)).join('')}</div>`:''}${m.uncited_keys?.length?`<div class="uncited">${icon('warning')}<span>Mentioned but not returned by any tool, so unverified: ${m.uncited_keys.map(esc).join(', ')}</span></div>`:''}<div class="msgmeta"><span>${esc(m.model||'')}</span><span>${ms(m.elapsed_ms)}</span>${m.usage?.tokens_reported?`<span>${esc(fmtTokens(m.usage.tokens))}</span>`:''}${m.synapt_mode?`<span>Synapt: ${esc(m.synapt_mode)}</span>`:''}${m.trace_id?`<span>${langfuseLink(m.trace_id,true)}</span>`:''}</div>${m.trace?.length?`<details style="margin-top:6px"><summary class="small">Run trace (${m.trace.length} steps)</summary>${waterfall(m.trace,m.usage)}</details>`:''}${m.prompt?`<details style="margin-top:6px"><summary class="small">Prompt sent (${esc(m.prompt.version)}, ${m.prompt.messages_sent} message${m.prompt.messages_sent===1?'':'s'})</summary><pre><b>System</b>\n${esc(m.prompt.system)}\n\n<b>Tools offered</b>\n${esc((m.prompt.tools||[]).join(', '))}</pre></details>`:''}</div></div>`}).join('')+
+    return `<div class="msg assistant"><span class="who" aria-hidden="true">FA</span><div>${renderToolTrace(m.tool_calls)}${answerBlock(m.content,known)}${m.citations?.length?`<div class="citations"><span class="small muted">Sources</span>${m.citations.map(k=>jira(k)).join('')}</div>`:''}${m.uncited_keys?.length?`<div class="uncited">${icon('warning')}<span>Mentioned but not returned by any tool, so unverified: ${m.uncited_keys.map(esc).join(', ')}</span></div>`:''}<div class="msgmeta"><span>${esc(m.model||'')}</span><span>${ms(m.elapsed_ms)}</span>${m.usage?.tokens_reported?`<span>${esc(fmtTokens(m.usage.tokens))}</span>`:''}${m.synapt_mode?`<span>Synapt: ${esc(m.synapt_mode)}</span>`:''}${m.trace_id?`<span>${langfuseLink(m.trace_id,true)}</span>`:''}</div>${m.trace?.length?`<details style="margin-top:6px"><summary class="small">Run trace (${m.trace.length} steps)</summary>${waterfall(m.trace,m.usage)}</details>`:''}${m.prompt?`<details style="margin-top:6px"><summary class="small">Prompt sent (${esc(m.prompt.version)}, ${m.prompt.messages_sent} message${m.prompt.messages_sent===1?'':'s'})</summary><pre><b>System</b>\n${esc(m.prompt.system)}\n\n<b>Tools offered</b>\n${esc((m.prompt.tools||[]).join(', '))}</pre></details>`:''}</div></div>`}).join('')+
     (S.chatBusy?`<div class="msg assistant"><span class="who" aria-hidden="true">FA</span><div><div class="thinking"><span class="pulse"></span><span id="chatElapsed">Working: searching and reading sources…</span></div><div class="skeleton" style="width:80%"></div><div class="skeleton" style="width:55%"></div></div></div>`:'');
   log.scrollTop=log.scrollHeight;
 }
@@ -955,12 +1051,22 @@ const CONNECTION_GROUPS=[
  ['Atlassian MCP V2 (Rovo search)',[['ROVO_CLOUD_ID','Atlassian site (cloud ID or URL)'],['ROVO_EMAIL','Token owner email'],['ROVO_API_TOKEN','MCP V2 API token']]],
  ['AI service (Azure OpenAI)',[['AZURE_OPENAI_ENDPOINT','Endpoint'],['AZURE_OPENAI_API_KEY','API key'],['AZURE_OPENAI_CHAT_DEPLOYMENT','Chat deployment'],['AZURE_OPENAI_API_VERSION','API version']]],
  ['Search and feedback',[['EMBEDDING_MODEL','Embedding model'],['FEEDBACK_SECRET','Feedback link signing key']]],
+ ['Synapt context providers',[['SYNAPT_TICKET_PROVIDER_ID','Resolved tickets: provider ID'],['SYNAPT_SOP_PROVIDER_ID','SOPs: provider ID']]],
  ['Langfuse tracing',[['LANGFUSE_PUBLIC_KEY','Public key'],['LANGFUSE_SECRET_KEY','Secret key'],['LANGFUSE_BASE_URL','Base URL']]],
  ['Semantic cache (Redis)',[['SEMANTIC_CACHE_REDIS_URL','Redis URL (redis:// or rediss://)'],['SEMANTIC_CACHE_NAMESPACE','Cache namespace']]],
  ['Salesforce (read only)',[['SALESFORCE_INSTANCE_URL','Instance URL'],['SALESFORCE_ACCESS_TOKEN','Access token'],['SALESFORCE_API_VERSION','API version']]],
  ['FalloutAssist API (legacy key)',[['KNOWLEDGE_ROUTER_API_KEY','Legacy shared API key']]],
  ['Network',[['TLS_CA_BUNDLE','Extra CA bundle path (optional)']]],
 ];
+const SYN_PROVIDER={SYNAPT_TICKET_PROVIDER_ID:'Fixes from resolved Jira tickets go here. Empty: no tickets are sent by the new writer.',SYNAPT_SOP_PROVIDER_ID:'Uploaded SOPs go here and never expire. Empty: no SOPs are sent. It must differ from the tickets provider.'};
+const ttlField=()=>`<div class="field"><label for="c_ticketTtl">Ticket expiry (days)<span class="key">synapt_ticket_ttl_days</span></label><div><input type="number" id="c_ticketTtl" min="0" max="3650" step="1" value="${esc(S.settings?.synapt_ticket_ttl_days??0)}" style="width:110px"><span class="help">Counted from the day the ticket was resolved. 0: never expire. Synapt fixes the expiry when a document is sent, so a change here does not affect documents already sent.</span></div></div>`;
+async function testSynapt(key){
+  const out=$('t_'+key),id=$('c_'+key).value.trim();
+  if(!id){out.className='statusline bad';out.textContent='Enter a provider ID first.';return}
+  out.className='statusline';out.textContent='Checking…';
+  try{const r=await api('/api/connections/test-synapt','POST',{provider_id:id});out.className='statusline ok';out.textContent=`Connected, ${r.documents} document${r.documents===1?'':'s'}`}
+  catch(e){out.className='statusline bad';out.textContent=e.message}
+}
 function renderConnections(){
   const c=S.connections,listed=new Set(CONNECTION_GROUPS.flatMap(g=>g[1].map(f=>f[0])).concat(['JIRA_INGEST_JQL','JIRA_INFLOW_JQL']));
   const extra=[...Object.keys(c.values||{}),...Object.keys(c.secrets||{})].filter(k=>!listed.has(k)).map(k=>[k,k]);
@@ -973,17 +1079,23 @@ function renderConnections(){
   $('connForm').innerHTML=groups.map(([title,fields])=>`<div class="form-section"><header><h3>${esc(title)}</h3></header>${fields.map(([k,label])=>{const secret=Object.hasOwn(c.secrets,k),value=c.values[k]??'';let input;
     if(secret){const set=c.secrets[k];input=`<input type="password" id="c_${k}" autocomplete="new-password" placeholder="${set?'Enter a new value to replace':'Enter value'}"> <span class="secret ${set?'':'unset'}">${set?'••••••••':'not set'}</span> <label class="small"><input type="checkbox" id="clear_${k}"> Clear</label>`}
     else if(k==='JIRA_HISTORY_BACKEND')input=`<select id="c_${k}"><option value="rovo" ${value==='rovo'?'selected':''}>Local history with Rovo MCP</option><option value="local" ${value==='local'?'selected':''}>Local only</option></select>`;
+    else if(SYN_PROVIDER[k])input=`<input type="text" id="c_${k}" value="${esc(value)}" placeholder="From the Synapt team"> <button type="button" class="small" data-syntest="${k}">Test</button> <span id="t_${k}" class="statusline" role="status" aria-live="polite"></span>`;
     else input=`<input type="text" id="c_${k}" value="${esc(value)}">`;
-    const help=k==='ROVO_API_TOKEN'?'<span class="help">Scopes: search:rovo:agent-interface, read:jira:agent-interface, search:jira:agent-interface.</span>':k==='KNOWLEDGE_ROUTER_API_KEY'?'<span class="help">Prefer named keys below; this shared key stays for existing clients.</span>':'';
-    return `<div class="field"><label for="c_${k}">${esc(label)}<span class="key">${esc(k)}</span></label><div>${input}${help}</div></div>`}).join('')}</div>`).join('');
+    const help=k==='ROVO_API_TOKEN'?'<span class="help">Scopes: search:rovo:agent-interface, read:jira:agent-interface, search:jira:agent-interface.</span>':k==='KNOWLEDGE_ROUTER_API_KEY'?'<span class="help">Prefer named keys below; this shared key stays for existing clients.</span>':SYN_PROVIDER[k]?`<span class="help">${SYN_PROVIDER[k]}</span>`:'';
+    return `<div class="field"><label for="c_${k}">${esc(label)}<span class="key">${esc(k)}</span></label><div>${input}${help}</div></div>`}).join('')}${title==='Synapt context providers'?ttlField():''}</div>`).join('');
   renderApiKeys();
 }
 async function saveConnections(){
   const c=S.connections,changes={},out=$('connSaveStatus');
   for(const [k,v] of Object.entries(c.values)){const el=$('c_'+k);if(el&&el.value.trim()!==String(v??''))changes[k]=el.value.trim()}
   for(const k of Object.keys(c.secrets)){const el=$('c_'+k),clear=$('clear_'+k);if(!el||!clear)continue;if(clear.checked)changes[k]='';else if(el.value.trim())changes[k]=el.value.trim()}
-  if(!Object.keys(changes).length){out.className='statusline';out.textContent='No connection changes.';return}
-  try{S.connections=await api('/api/connections','PUT',changes);renderConnections();out.className='statusline ok';out.textContent=`Saved ${Object.keys(changes).length} change${Object.keys(changes).length===1?'':'s'}.`}
+  const days=Number($('c_ticketTtl')?.value),ttl=$('c_ticketTtl')&&days!==S.settings.synapt_ticket_ttl_days,total=Object.keys(changes).length+(ttl?1:0);
+  if(!total){out.className='statusline';out.textContent='No connection changes.';return}
+  const moved=Object.keys(SYN_PROVIDER).filter(k=>k in changes&&String(c.values[k]||'').trim());
+  if(moved.length&&!confirm('Change the Synapt provider? Documents already sent stay in the old provider. The writer will send them again to the new one.'))return;
+  try{if(Object.keys(changes).length)S.connections=await api('/api/connections','PUT',changes);
+    if(ttl)S.settings=await api('/api/settings','PUT',{synapt_ticket_ttl_days:days});
+    renderConnections();out.className='statusline ok';out.textContent=`Saved ${total} change${total===1?'':'s'}.`}
   catch(e){out.className='statusline bad';out.textContent='Not saved: '+e.message}
 }
 let freshKey='';
@@ -1032,6 +1144,9 @@ document.addEventListener('click',e=>{
   if(t.dataset.inv){history.replaceState(null,'',`#investigations/${t.dataset.inv}`);safe(()=>openInvestigation(t.dataset.inv));return}
   if(t.dataset.sub){location.hash='knowledge/'+t.dataset.sub;return}
   if(t.dataset.prompt){sendChat(t.dataset.prompt);return}
+  if(t.dataset.copyfix!=null)return copyFix(t.dataset.copyfix);
+  if(t.dataset.syntest)return safe(()=>testSynapt(t.dataset.syntest));
+  if(t.dataset.synact)return safe(()=>reviewSynDoc(t));
   if(t.dataset.jql)return safe(()=>testJql(t.dataset.jql));
   if(t.dataset.synth)return synthesize(t);
   if(t.dataset.docView)return safe(()=>docAction('view',t.dataset.docView));
@@ -1052,6 +1167,8 @@ document.addEventListener('click',e=>{
     auditVerify:async()=>{const d=await api('/api/audit/verify');$('auditVerified').className='statusline '+(d.ok?'ok':'bad');$('auditVerified').textContent=d.ok?`${d.checked} events verified`:`Chain breaks at event ${d.first_bad_id}`}};
   if(actions[t.id])safe(actions[t.id]);
 });
+$('synDocForm').addEventListener('submit',e=>{e.preventDefault();safe(loadSynDocs)});
+$('synDocStatus').addEventListener('change',()=>{$('synDocKey').value='';safe(loadSynDocs)});
 document.addEventListener('change',e=>{const el=e.target;if(el.dataset?.userRole)userAction('role',el.dataset.userRole,el)});
 document.addEventListener('keydown',e=>{const tr=e.target.closest?.('tr[data-inv]');if(tr&&(e.key==='Enter'||e.key===' ')){e.preventDefault();tr.click()}});
 $('authForm').addEventListener('submit',submitAuth);
@@ -1085,10 +1202,11 @@ async function enterApp(){
   S.page=(location.hash.slice(1)||'overview').split('/')[0];
   await safe(loadBase);route();
   if(!started){started=true;window.addEventListener('hashchange',route);
-    setInterval(()=>{if(S.user&&!document.hidden)loadOverview().catch(()=>{})},30000)}
+    // 30 and 90 days read thousands of saved runs and take seconds, so they refresh less often.
+    let last=Date.now();setInterval(()=>{const due=S.hours>168?600000:30000;if(S.user&&!document.hidden&&Date.now()-last>=due-1000){last=Date.now();loadOverview().catch(()=>{})}},30000)}
 }
 async function boot(){
-  const saved=Number(localStorage.getItem('fa_window'));if([1,6,24,168,720].includes(saved)){S.hours=saved;$('windowSelect').value=String(saved)}
+  const saved=Number(localStorage.getItem('fa_window'));if([1,6,24,168,720,2160].includes(saved)){S.hours=saved;$('windowSelect').value=String(saved)}
   try{const s=await api('/api/session');S.csrf=s.csrf;S.needsSetup=s.needs_setup;S.user=s.user;
     if(new URLSearchParams(location.search).toString())history.replaceState({},'',location.pathname+location.hash);
     if(S.user)await enterApp();else showAuth()}

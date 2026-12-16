@@ -44,6 +44,16 @@ DEFAULTS = {
     "rovo_mcp_always_search": True,
     "synapt_mode": "fallback",
     "synapt_retrieval_budget_seconds": 15,
+    # Knowledge writer (knowledge_writer.py): Jira → 8010-shape ticket index → Synapt outbox.
+    # off | dry_run (render and queue only) | push. Interval 0 = not run by the worker.
+    "knowledge_writer_mode": "off",
+    "knowledge_writer_interval_minutes": 15,
+    "knowledge_writer_window_minutes": 180,
+    "knowledge_writer_batch": 20,
+    # Days after resolution that a ticket expires in Synapt. 0 = never. Synapt fixes a
+    # document's expiry when it is sent, so a change only affects documents sent later.
+    # Uploaded SOPs have no such setting on purpose: they never expire.
+    "synapt_ticket_ttl_days": 0,
     "related_ticket_lookup_enabled": True,
     "related_ticket_timeout_seconds": 8,
     "related_ticket_limit": 5,
@@ -112,6 +122,8 @@ CONNECTION_DEFAULTS = {
     "FEEDBACK_SECRET": "", "LANGFUSE_PUBLIC_KEY": "",
     "LANGFUSE_SECRET_KEY": "", "LANGFUSE_BASE_URL": "",
     "TLS_CA_BUNDLE": "",
+    # Synapt context providers: resolved tickets and uploaded SOPs are kept apart.
+    "SYNAPT_TICKET_PROVIDER_ID": "", "SYNAPT_SOP_PROVIDER_ID": "",
     "KNOWLEDGE_ROUTER_API_KEY": "",
     "SEMANTIC_CACHE_REDIS_URL": "",
     "SEMANTIC_CACHE_NAMESPACE": "falloutassist",
@@ -176,6 +188,8 @@ def validated_settings(raw: dict) -> dict:
         raise ValueError("semantic_cache_backend must be redis or database")
     if result["synapt_mode"] not in {"off", "fallback", "always", "only"}:
         raise ValueError("synapt_mode must be off, fallback, always or only")
+    if result["knowledge_writer_mode"] not in {"off", "dry_run", "push"}:
+        raise ValueError("knowledge_writer_mode must be off, dry_run or push")
     for key, minimum, maximum in (
         ("retrieval_top_k", 1, 100), ("rerank_pool_k", 1, 60), ("rerank_shortlist_k", 1, 30),
         ("jira_review_top_k", 1, 20),
@@ -183,6 +197,8 @@ def validated_settings(raw: dict) -> dict:
         ("local_search_timeout_seconds", 0, 120), ("local_retrieval_timeout_seconds", 1, 120),
         ("routing_rerank_timeout_seconds", 1, 90),
         ("synapt_retrieval_budget_seconds", 1, 60),
+        ("knowledge_writer_interval_minutes", 0, 1440), ("knowledge_writer_window_minutes", 10, 10080),
+        ("knowledge_writer_batch", 1, 500), ("synapt_ticket_ttl_days", 0, 3650),
         ("related_ticket_timeout_seconds", 1, 30), ("related_ticket_limit", 1, 20),
         ("related_history_days", 0, 730), ("related_comment_limit", 0, 10),
         ("related_identity_max_age_days", 1, 3650),
