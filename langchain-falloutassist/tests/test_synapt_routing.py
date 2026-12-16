@@ -92,6 +92,20 @@ class SynaptRoutingTests(unittest.TestCase):
         self.jira.search_local_history.assert_called_once()
         self.assertIn("SAC-100", {c["key"] for c in result["pool_candidates"]})
 
+    def test_a_matching_sop_does_not_stop_the_search_for_past_tickets(self):
+        self.enable(found())
+        sop = source("DOC:" + "a" * 32 + ":1", type="doc", score=.6)
+        with patch.object(workflow, "sop_candidates", return_value=[sop]):
+            result = self.invoke(mode="only")
+        self.jira.search_local_history.assert_called_once()
+        self.assertIn("SAC-100", {c["key"] for c in result["pool_candidates"]})
+
+    def test_finding_nothing_is_not_called_an_outage(self):
+        self.enable(found())
+        self.jira.search_local_history.return_value["candidates"] = []
+        result = self.invoke(mode="only")
+        self.assertEqual(result["assessment"]["outcome"], "no_matches")
+
     def test_invalid_mode_is_rejected(self):
         from falloutassist_next.config import validated_settings
         with self.assertRaises(ValueError):

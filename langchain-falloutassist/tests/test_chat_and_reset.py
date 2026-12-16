@@ -1,5 +1,6 @@
 """Operator chat records its tool calls; Jira clear-and-reingest is guarded."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -99,6 +100,50 @@ class ChatTests(Isolated):
             out = tools["search_synapt"].invoke({"failed_step": "Activate", "error": "E1"})
         self.assertIn("safety net", out)
         self.assertIn("SAC-100", out)
+        self.assertIn('"synapt_status": "error"', out)
+        self.assertIn("could not be reached (SynaptUnavailable)", out)
+
+    def test_safety_net_sends_a_labelled_failure_query_with_ids_unmasked(self):
+        from falloutassist_next import synapt
+        tools = {t.name: t for t in chat._tools([], "only")}
+        found = {"status": "no_match", "matches": [], "rejected": []}
+        with patch.object(synapt, "verified_workarounds", return_value=found) as verify, \
+                patch.object(chat, "_local_search", return_value=[]) as local:
+            tools["search_synapt"].invoke({"failed_step": "Nokia Create(Block) Line Prepaid",
+                                           "error": "Reservation with reservationId [NUMBER],reservation not found"})
+        expected = ("Failed Step: Nokia Create(Block) Line Prepaid\n"
+                    "Error: Reservation with reservationId  instanceid ,reservation not found")
+        self.assertEqual(verify.call_args.args[0], expected)
+        self.assertEqual(local.call_args.args[0], expected)
+
+    def test_find_workarounds_ignores_other_tickets_ids(self):
+        step = "Nokia Create(Block) Line Prepaid"
+        stored = "Provisioning rolled back due to error REST910-General error: Reservation with reservationId {},reservation not found in task AssignMsisdn"
+        for key, ident in (("SAC-1", "19395550106"), ("SAC-2", "19395550105")):
+            storage.upsert_document({"source_key": key, "source_type": "ticket", "issue_updated": "x", "summary": "s",
+                                     "step": step, "error": stored.format(ident), "body": "b", "url": "u",
+                                     "content_hash": key}, "high", [])
+            storage.record_workaround({"source_key": key, "step": step, "error": stored.format(ident),
+                                       "workaround_text": f"Retried the step as suggested by Nokia ({key})"})
+        storage.record_workaround({"source_key": "SAC-3", "step": step, "error": "MSISDN already defined",
+                                   "workaround_text": "Deleted the MSISDN in Nokia and retried the step"})
+        tools = {t.name: t for t in chat._tools([], "only")}
+        out = json.loads(tools["find_workarounds"].invoke(
+            {"failed_step": step, "error": stored.format("[NUMBER]")}))
+        self.assertEqual(sorted(w["current_version"]["evidence"][0] for w in out), ["SAC-1", "SAC-2"])
+        self.assertEqual({w["match"] for w in out}, {"same"})
+
+    def test_synapt_only_tool_does_not_call_a_no_match_an_outage(self):
+        from falloutassist_next import synapt
+        tools = {t.name: t for t in chat._tools([], "only")}
+        found = {"status": "no_match", "matches": [],
+                 "rejected": [{"key": "SAC-1", "step": "x", "error": "y", "reason": "different failed step"}] * 5}
+        with patch.object(synapt, "verified_workarounds", return_value=found), \
+                patch.object(chat, "_local_search", return_value=[]):
+            out = tools["search_synapt"].invoke({"failed_step": "Activate", "error": "E1"})
+        self.assertIn('"synapt_status": "no_same_failure"', out)
+        self.assertIn("Synapt answered, but none of its 5 passage(s) is the same failure", out)
+        self.assertNotIn("unavailable", out)
 
     def test_tool_failure_is_reported_not_raised(self):
         model = scripted(

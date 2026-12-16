@@ -274,18 +274,25 @@ class WorkflowSelectionTests(unittest.TestCase):
                      "step": STEP, "error": "19 | Duplicate [Processed by node-1] {x}"}}}}
         with patch.object(workflow, "feedback_secret", return_value=""):
             body = workflow._comment(state)["comment_body"]
-        self.assertTrue(body.startswith("h3. 🟡 Suggested workaround · Medium confidence"))
-        self.assertIn("Manual review required before use.", body)
-        self.assertIn("{panel:title=✅ Suggested fix|", body)
-        self.assertIn("# Clean up the duplicate entry in Matrixx\n# Retry the failed step", body)
+        # The 8010 layout comes first, word for word; everything else is below it.
+        self.assertTrue(body.startswith(
+            "*💡 Suggested workaround* — matched SAC-100 · Medium confidence\n\n=== FIX ===\n"
+            "1. Clean up the duplicate entry in Matrixx\n2. Retry the failed step\n=== END ===\n"), body[:300])
+        top, evidence = body.split("h4. 🔎 Evidence and checks")
+        self.assertIn("Human review required before use.", evidence)
+        self.assertTrue(top.rstrip("\n-").endswith(workflow.COMMENT_FOOTER))
+        self.assertIn("*Matched tickets*\n* [SAC-100|https://jira.invalid/browse/SAC-100]", top)
+        self.assertIn("← *the fix above*", top)
+        self.assertIn("⚠️ *Verify before acting*", top)
+        self.assertNotIn("{panel", top)
+        self.assertNotIn("source:", top)
+        self.assertEqual(body.count("Clean up the duplicate entry in Matrixx"), 1)
         self.assertIn("*Source:* [SAC-100|https://jira.invalid/browse/SAC-100]", body)
         self.assertIn("{panel:title=⚠️ Before you act|", body)
         self.assertIn("* Historical procedures differ", body)
         self.assertIn("||Error|19 \\| Duplicate \\[Processed by node-1\\] \\{x\\}|", body)
-        self.assertIn("|[SAC-100|https://jira.invalid/browse/SAC-100]|", body)
         self.assertNotIn("suggestion is loading", body)
         self.assertEqual(body.count("{panel:"), body.count("{panel}"))
-        self.assertTrue(body.rstrip().endswith("FA-LANGCHAIN-8012_"))
         with patch.object(workflow, "feedback_secret", return_value=""):
             low = workflow._comment({**state, "tier": "low"})["comment_body"]
         self.assertNotIn("suggestion is loading", low)
@@ -297,16 +304,17 @@ class WorkflowSelectionTests(unittest.TestCase):
                  "reasons": ["Ticket context and applicability need review"], "issue": {"key": "SAC-200"}}
         with patch.object(workflow, "feedback_secret", return_value=""):
             body = workflow._comment(state)["comment_body"]
-        self.assertTrue(body.startswith("h3. 🔴 No reliable workaround found · Low confidence"))
+        self.assertTrue(body.startswith("*💡 Suggested workaround* — No reliable workaround found\n"))
+        self.assertNotIn("=== FIX ===", body)
         self.assertEqual(body.count("No fix is suggested."), 1)
         self.assertEqual(body.count("No past ticket gave a fix that fits this failure."), 1)
         self.assertNotIn("Suggested fix", body)
         self.assertNotIn("Before you act", body)
         self.assertNotIn("before using this suggestion", body)
         self.assertNotIn("matches the historical source", body)
-        self.assertIn("h4. 🔎 Closest past tickets to check\n||Ticket||Note||", body)
-        self.assertIn("_All 5 tickets matched the failed step and error equally (64.0%)._", body)
-        self.assertNotIn("|64.0%|", body)
+        self.assertIn("*Closest past tickets*\n* [SAC-1|", body)
+        self.assertEqual(body.count(" · 64%"), 5)
+        self.assertNotIn("the fix above", body)
         self.assertEqual(body.count("{panel:"), body.count("{panel}"))
 
     def test_fix_shows_grounded_llm_explanation_and_drops_unsafe_bullets(self):
@@ -417,7 +425,7 @@ class WorkflowSelectionTests(unittest.TestCase):
                  "issue": {"key": "SAC-200"}}
         with patch.object(workflow, "feedback_secret", return_value=""):
             body = workflow._comment(state)["comment_body"]
-        self.assertIn("# Update the oli id from aria\n", body)
+        self.assertIn("=== FIX ===\n1. Update the oli id from aria\n=== END ===", body)
 
     def test_review_lead_is_drafted_from_review_sources_when_time_allows(self):
         reviewed = source("SAC-1")
@@ -589,6 +597,29 @@ class WorkflowSelectionTests(unittest.TestCase):
         self.assertIn("procedure=Update the enrollment ID; Retry", captured["prompt"])
         self.assertIn("when an SOP covers this failed step and error, follow its procedure", captured["prompt"])
 
+    def test_long_evidence_is_cut_but_never_the_fix_or_the_marker(self):
+        state = {"candidates": [source()], "settings": dict(DEFAULTS), "tier": "medium", "review_required": True,
+                 "draft": draft(), "supervisor_result": {"confidence": "medium", "draft": draft()},
+                 "issue": {"key": "SAC-200"}, "specialist_findings": {"salesforce": {"findings": [
+                     {"Name": "x" * 390, "Status": str(n)} for n in range(10)]}, "other": {"findings": [
+                         {"note": "y" * 390, "n": n} for n in range(10)]}, "more": {"findings": [
+                             {"note": "z" * 390, "n": n} for n in range(10)]}}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertLessEqual(len(body), workflow.MAX_COMMENT)
+        self.assertIn("=== END ===", body)
+        self.assertIn(workflow.COMMENT_FOOTER, body)
+        self.assertEqual(body.count("{panel:"), body.count("{panel}"))
+
+    def test_8010_ingest_never_learns_our_own_comment_as_a_fix(self):
+        from falloutassist_next.legacy8010 import ingest_rules
+        state = {"candidates": [source()], "settings": dict(DEFAULTS), "tier": "medium", "review_required": True,
+                 "draft": draft(), "supervisor_result": {"confidence": "medium", "draft": draft()},
+                 "issue": {"key": "SAC-200"}}
+        with patch.object(workflow, "feedback_secret", return_value=""):
+            body = workflow._comment(state)["comment_body"]
+        self.assertTrue(ingest_rules._is_own_comment(body))
+
     def test_low_comment_shows_past_notes_in_their_own_panel(self):
         candidates = [{**source("SAC-1"), "composite_score": .7}, {**source("SAC-2"), "composite_score": .6}]
         state = {"candidates": candidates, "settings": dict(DEFAULTS), "tier": "low", "draft": {},
@@ -597,7 +628,7 @@ class WorkflowSelectionTests(unittest.TestCase):
              patch.object(workflow, "_review_candidates", return_value=candidates):
             body = workflow._comment(state)["comment_body"]
         self.assertIn("{panel:title=📝 Notes from similar past tickets (not verified for this ticket)|", body)
-        self.assertIn("|70.0%|", body)
+        self.assertIn("] · 70%", body)
         self.assertEqual(body.count("{panel:"), body.count("{panel}"))
 
 

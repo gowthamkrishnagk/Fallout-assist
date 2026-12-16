@@ -13,9 +13,11 @@ import json
 import math
 import os
 import re
+import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 
 from . import storage
 from .config import DATA_DIR, config_value
@@ -70,11 +72,26 @@ def _percentile(values: list[float], fraction: float) -> float | None:
 
 
 def _settings(row: dict) -> dict:
+    if "_settings" in row:
+        return row["_settings"]
     try:
         value = json.loads(row.get("settings_json") or "{}")
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _slim(row: dict) -> dict:
+    """A run with only what the overview reads. Its saved prompts are most of its size, and
+    each figure would otherwise parse them again."""
+    settings = _settings(row)
+    kept = {key: settings[key] for key in ("retrieval_route", "review_required", "reranker_trace_id",
+                                           "langfuse_enabled") if key in settings}
+    kept["source_details"] = [{"origins": item.get("origins")} for item in settings.get("source_details") or []
+                              if isinstance(item, dict)]
+    kept["llm_calls"] = [{key: call.get(key) for key in ("stage", "status", "elapsed_ms", "usage") if key in call}
+                         for call in settings.get("llm_calls") or [] if isinstance(call, dict)]
+    return {**{key: value for key, value in row.items() if key != "settings_json"}, "_settings": kept}
 
 
 def investigation_row(row: dict) -> dict:
@@ -252,9 +269,27 @@ def synapt_sync_status() -> dict:
     return result
 
 
+def knowledge_writer_status() -> dict:
+    """Outbox counts and the last run, or the error that prevented reading them."""
+    try:
+        from . import knowledge_writer
+        return {"available": True, **knowledge_writer.status()}
+    except Exception as exc:  # the view must render even if the tables are missing
+        return {"available": False, "error": f"{type(exc).__name__}"}
+
+
+def _hours_since(value: str) -> float | None:
+    try:
+        then = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    then = then if then.tzinfo else then.replace(tzinfo=timezone.utc)
+    return round((_now() - then).total_seconds() / 3600, 1)
+
+
 def _synapt_configured() -> bool:
-    return bool(os.getenv("SYNAPT_CLIENT_ID", "").strip() and os.getenv("SYNAPT_CLIENT_SECRET", "").strip()
-                and os.getenv("SYNAPT_PROVIDER_ID", "").strip())
+    from . import synapt
+    return synapt.configured()
 
 
 def _model_usage(rows: list[dict], chats: list[dict]) -> dict:
@@ -292,20 +327,70 @@ def _model_usage(rows: list[dict], chats: list[dict]) -> dict:
                     "Cost is not shown because model prices are not configured."}
 
 
+# 30 and 90 days read thousands of runs, so those answers are kept and renewed in the background.
+LONG_WINDOW_HOURS, LONG_WINDOW_SECONDS = 168, 600
+_kept: dict[int, tuple[float, dict]] = {}
+_renewing: set[int] = set()
+_kept_lock = threading.Lock()
+
+
+def live_overview(hours: int = 24) -> dict:
+    """The overview for the dashboard. Up to 7 days is always computed now; a longer window
+    answers at once from the last result, with its live parts brought up to date."""
+    if hours <= LONG_WINDOW_HOURS:
+        return overview(hours)
+    kept = _kept.get(hours)
+    if kept is None:
+        return _renew(hours)
+    if monotonic() - kept[0] > LONG_WINDOW_SECONDS:
+        with _kept_lock:
+            start = hours not in _renewing
+            _renewing.add(hours)
+        if start:
+            threading.Thread(target=_renew, args=(hours,), name="ops-overview", daemon=True).start()
+    result, settings = kept[1], storage.settings()
+    live = bool(settings["publish_enabled"] and not settings["dry_run"])
+    return {**result, "synapt": {**result["synapt"], "writer": knowledge_writer_status()},
+            "publishing": {**result["publishing"], "mode": "live" if live else "dry_run",
+                           "publish_enabled": settings["publish_enabled"], "dry_run": settings["dry_run"]}}
+
+
+def prepare_long_windows() -> threading.Thread:
+    """Compute 30 and 90 days after a start, so nobody waits for the first one."""
+    def work() -> None:
+        for hours in (720, 2160):
+            try:
+                _renew(hours)
+            except Exception as exc:      # the page computes it on request instead
+                print(f"Preparing the {hours} h overview failed: {type(exc).__name__}", flush=True)
+    thread = threading.Thread(target=work, name="ops-overview-start", daemon=True)
+    thread.start()
+    return thread
+
+
+def _renew(hours: int) -> dict:
+    try:
+        result = overview(hours)
+        _kept[hours] = (monotonic(), result)
+        return result
+    finally:
+        with _kept_lock:
+            _renewing.discard(hours)
+
+
 def overview(hours: int = 24) -> dict:
     now = _now()
     start = now - timedelta(hours=hours)
     previous_start = start - timedelta(hours=hours)
-    rows = storage.investigations_since(start.isoformat())
-    previous = [row for row in storage.investigations_since(previous_start.isoformat())
-                if (_parse_time(row["created_at"]) or now) < start]
+    rows, previous = [], []
+    for row in storage.investigations_since(previous_start.isoformat()):
+        (previous if (_parse_time(row["created_at"]) or now) < start else rows).append(_slim(row))
     feedback = storage.feedback_since(start.isoformat())
     settings = storage.settings()
     compact = [investigation_row(row) for row in rows]
     review = sum(row["review_required"] for row in compact)
     previous_review = sum(investigation_row(row)["review_required"] for row in previous)
-    audit = storage.audit_since(start.isoformat(), PUBLISH_ACTIONS + FAILURE_ACTIONS)
-    by_action = Counter(event["action"] for event in audit)
+    by_action = storage.audit_counts_since(start.isoformat(), PUBLISH_ACTIONS + FAILURE_ACTIONS)
     publish_live = bool(settings["publish_enabled"] and not settings["dry_run"])
     stage_latency = defaultdict(list)
     for row in rows:
@@ -333,8 +418,8 @@ def overview(hours: int = 24) -> dict:
                        "recent_failures": [{"at": event["created_at"], "issue_key": event["subject"],
                                             "action": event["action"],
                                             "reason": event["data"].get("reason") or event["data"].get("error_type", "")}
-                                           for event in audit if event["action"] in
-                                           ("jira_publish_failed", "jira_publication_needs_reconciliation")][:10]},
+                                           for event in storage.latest_audit_events(start.isoformat(), (
+                                               "jira_publish_failed", "jira_publication_needs_reconciliation"), 10)]},
         "sources": _source_health(rows, settings),
         "latency": {"route_total_ms": {"p50": _percentile(route_totals, .5), "p95": _percentile(route_totals, .95),
                                        "samples": len(route_totals)},
@@ -345,7 +430,7 @@ def overview(hours: int = 24) -> dict:
         "failures": {action: by_action.get(action, 0) for action in FAILURE_ACTIONS if by_action.get(action)},
         "recent_failures": [{"at": event["created_at"], "action": event["action"], "subject": event["subject"],
                              "error_type": event["data"].get("error_type") or event["data"].get("reason", "")}
-                            for event in audit if event["action"] in FAILURE_ACTIONS][:15],
+                            for event in storage.latest_audit_events(start.isoformat(), FAILURE_ACTIONS, 15)],
         "feedback": {"up": sum(1 for item in feedback if item["vote"] == "up"),
                      "down": sum(1 for item in feedback if item["vote"] == "down")},
         "jobs": {"scan": _job("scan_completed", "", settings["scan_interval_minutes"], "jira_scan"),
@@ -353,7 +438,8 @@ def overview(hours: int = 24) -> dict:
         "synapt": {"mode": settings["synapt_mode"], "enabled": settings["synapt_mode"] != "off",
                    "configured": _synapt_configured(),
                    "budget_seconds": settings["synapt_retrieval_budget_seconds"],
-                   "sync": synapt_sync_status()},
+                   "sync": synapt_sync_status(),
+                   "writer": knowledge_writer_status()},
         "tracing": {"langfuse_enabled": settings["langfuse_enabled"],
                     "langfuse_base_url": langfuse_base or None},
         "timeline": _buckets(rows, feedback, start, hours),
@@ -441,8 +527,8 @@ def alerts(view: dict) -> list[dict]:
     sync = synapt["sync"]
     if synapt["mode"] in ("always", "only") and not synapt["configured"]:
         add("warning", "synapt_unconfigured", "Synapt is enabled without credentials",
-            f"synapt_mode is '{synapt['mode']}' but SYNAPT_CLIENT_ID, SYNAPT_CLIENT_SECRET or SYNAPT_PROVIDER_ID is missing on the host, so Synapt is skipped.",
-            "Add the Synapt credentials to the host .env, or set Synapt mode to off in Settings.", "settings")
+            f"synapt_mode is '{synapt['mode']}' but the client ID, client secret or ticket provider ID is missing, so Synapt is skipped.",
+            "Add the credentials to the host .env and the provider ID under Connections, or set Synapt mode to off in Settings.", "settings")
     if sync["available"]:
         if sync["read_error"] or sync["error_indicated"] or sync["log_error_lines"]:
             add("warning", "synapt_sync_errors", "Synapt sync reported errors",
@@ -453,6 +539,41 @@ def alerts(view: dict) -> list[dict]:
             add("warning", "synapt_sync_stale", "Synapt hourly sync is stale",
                 f"sync_state.json was last updated {stale} min ago.",
                 "Check the hourly sync timer/cron on the host.", "monitoring")
+    writer = synapt.get("writer") or {}
+    if writer.get("available") and writer.get("mode") != "off":
+        outbox, last = writer.get("outbox") or {}, writer.get("last_run") or {}
+        if outbox.get("dead") or outbox.get("rejected"):
+            add("warning", "knowledge_writer_dead", "Synapt writes need attention",
+                f"{outbox.get('dead', 0)} dead and {outbox.get('rejected', 0)} rejected document(s) in the outbox.",
+                "Run 'python -m falloutassist_next.knowledge_writer --status' on the host and review last_error.",
+                "monitoring")
+        missing = [name for name, p in (writer.get("providers") or {}).items() if not p["provider_id"]]
+        if writer.get("mode") == "push" and missing:
+            add("warning", "knowledge_writer_provider", "A Synapt provider ID is missing",
+                f"No provider ID is set for {' and '.join(missing)}, so none of those documents are sent.",
+                "Add the ID under Connections → Synapt.", "monitoring")
+        if outbox.get("held"):
+            add("warning", "knowledge_writer_held", "Synapt documents need review",
+                f"{outbox['held']} document(s) may contain a person's name and will not be sent until reviewed.",
+                "Open Overview → Synapt documents, filter by Held, then approve or decline each one.", "monitoring")
+        if last.get("trace_error"):
+            add("warning", "knowledge_writer_trace", "Ingest traces are not reaching Langfuse",
+                f"The last copy to Langfuse failed ({last['trace_error']}). Traces are still saved in the app.",
+                "Check that Langfuse is running and its keys under Connections.", "monitoring")
+        if last.get("send_errors"):
+            add("warning", "knowledge_writer_errors", "Knowledge writer reported errors",
+                str(last["send_errors"][-1])[:300], "Check the Synapt grant, credentials and the worker log.",
+                "monitoring")
+        waiting = _hours_since(outbox.get("oldest_waiting_at") or "")
+        if writer.get("mode") == "push" and waiting is not None and waiting > 24:
+            add("warning", "knowledge_writer_backlog", "Synapt outbox backlog is old",
+                f"The oldest queued document has waited {waiting} h; {outbox.get('queued', 0)} queued.",
+                "Check the 429 rate limit and knowledge_writer_batch.", "monitoring")
+        unconfirmed = _hours_since(outbox.get("oldest_unconfirmed_at") or "")
+        if unconfirmed is not None and unconfirmed > 24:
+            add("warning", "knowledge_writer_unconfirmed", "Synapt ingest jobs are unconfirmed",
+                f"A document accepted {unconfirmed} h ago has no indexed status yet.",
+                "Check trident_ingest_status for the job id in the outbox.", "monitoring")
     up, down = view["feedback"]["up"], view["feedback"]["down"]
     if down >= THRESHOLDS["min_feedback"] and down / (up + down) >= THRESHOLDS["negative_feedback_share"]:
         add("warning", "negative_feedback", "Negative feedback is high",

@@ -61,6 +61,7 @@ class PublishConfidenceTests(unittest.TestCase):
         }
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication"), \
              patch.object(workflow.storage, "update_investigation_status") as update, \
              patch.object(workflow.storage, "audit"), \
@@ -85,6 +86,7 @@ class PublishConfidenceTests(unittest.TestCase):
         }
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication") as save_publication, \
              patch.object(workflow.storage, "update_investigation_status") as update, \
              patch.object(workflow.storage, "audit"), \
@@ -110,6 +112,7 @@ class PublishConfidenceTests(unittest.TestCase):
                  "comment_body": "Low confidence: human review required"}
         with patch.object(workflow, "feedback_secret", return_value="test-secret"), \
              patch.object(workflow.storage, "publication", return_value=None), \
+             patch.object(workflow.storage, "get_state", return_value="0"), \
              patch.object(workflow.storage, "save_publication"), \
              patch.object(workflow.storage, "update_investigation_status"), \
              patch.object(workflow.storage, "audit"), \

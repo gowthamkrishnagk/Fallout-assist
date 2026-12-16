@@ -422,14 +422,16 @@ class ResponsePathTests(unittest.TestCase):
         self.assertEqual(found["validation_status"], "validated")
         instructions = [step["instruction"] for step in found["procedure_options"][0]["steps"]]
         body = result["comment_body"]
-        self.assertIn("{panel:title=✅ Suggested procedure|", body)
-        self.assertIn("# Verify whether the addon is absent in Aria.", body)
-        self.assertIn("# Only if the addon is absent in Aria: complete the step.", body)
+        top, evidence = body.split("h4. 🔎 Evidence and checks")
+        self.assertIn("1. Verify whether the addon is absent in Aria.\n"
+                      "2. Only if the addon is absent in Aria: complete the step.\n=== END ===", top)
+        self.assertIn("{panel:title=🧩 Where each step comes from|", evidence)
+        self.assertIn("# Verify whether the addon is absent in Aria. _(source: SAC-100)_", evidence)
         self.assertEqual([step["text"] for step in result["draft"]["steps"]],
                          [instructions[0], "Only if the addon is absent in Aria: " + instructions[1]])
         self.assertIn("completes a step without running it", body)  # Risk by meaning, not "destructive".
         self.assertNotIn("|Solution applied|", body)
-        self.assertNotIn("Verified in Aria the addon was absent and completed the step", body.split("Suggested procedure")[1].split("{panel}")[0])
+        self.assertNotIn("Verified in Aria the addon was absent and completed the step", top)
         self.assertEqual(result["status"], "preview")
         self.jira.publish_comment.assert_not_called()  # No publication from a preview.
         self.assertNotIn("SAC-900", [row["source_id"] for row in found["relevant_history"]])  # No self-match.
@@ -441,7 +443,7 @@ class ResponsePathTests(unittest.TestCase):
         self.assertEqual(result["draft"]["steps"], [])
         self.assertIn("Historical evidence — procedure not validated", body)
         self.assertIn("AI synthesis or validation timed out", body)
-        self.assertNotIn("Suggested procedure", body)
+        self.assertNotIn("=== FIX ===", body)
         self.assertTrue(result["review_required"])
         self.assertEqual(result["assessment"]["outcome"], "validation_incomplete")
 
@@ -463,6 +465,9 @@ class ResponsePathTests(unittest.TestCase):
         self.assertTrue(result["review_required"])
         self.assertIn("*Option A — Addon absent*", result["comment_body"])
         self.assertIn("*Option B — Wrong OLI*", result["comment_body"])
+        top = result["comment_body"].split("h4. 🔎 Evidence and checks")[0]
+        self.assertNotIn("Update the insurance OLI id", top)      # one fix on top, never a mix
+        self.assertIn("applies when the addon is absent in Aria", top)
 
     def test_related_open_ticket_appears_as_context_not_as_a_source(self):
         self.jira.issue.return_value[1]["ticket_context"]["identifiers"] = {
@@ -501,9 +506,23 @@ class ResponsePathTests(unittest.TestCase):
                                  "jira_published")
         self.jira.existing_comment.return_value = {"id": "comment-0", "body": "earlier suggestion"}
         self.model.side_effect = TimeoutError()
-        result = self.run_case(publish=True)
-        self.assertEqual(result["status"], "unchanged")
+        # The ticket changed since that comment; a timeout still says nothing about it.
+        self.assertEqual([self.run_case(publish=True)["status"] for _ in range(4)],
+                         ["deferred", "deferred", "deferred", "unchanged"])
         self.jira.publish_comment.assert_not_called()
+
+    def test_technical_failure_is_tried_again_before_it_is_posted(self):
+        self.model.side_effect = TimeoutError()
+        self.assertEqual([self.run_case(publish=True)["status"] for _ in range(2)], ["deferred", "deferred"])
+        self.jira.publish_comment.assert_not_called()
+        self.model.side_effect = None
+        self.assertEqual(self.run_case(publish=True)["status"], "published")
+        self.assertEqual(storage.get_state("technical_retries:SAC-900"), "0")      # the count starts again
+
+    def test_lasting_technical_failure_is_reported_on_a_ticket_without_a_comment(self):
+        self.model.side_effect = TimeoutError()
+        self.assertEqual([self.run_case(publish=True)["status"] for _ in range(4)][-1], "published")
+        self.jira.publish_comment.assert_called_once()
 
 
 if __name__ == "__main__":
